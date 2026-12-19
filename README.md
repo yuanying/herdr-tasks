@@ -9,7 +9,7 @@ herdr の workspace / worktree を使って、与えられたタスクを
 タスクが増えたら、全タスクを束ねる **supervisor** を 1 つだけ常駐させ、一覧とタスク横断の
 関係を持たせる。
 
-特定の Coding Agent に依存しない。`herdr` CLI と `git`、`ghq` があれば動く。
+herdr に加え、Rex 上では session / window と pi を使える。タスクの記録と Git worktree は共通で、確認して停止した後に別バックエンドから復旧する。[動作要件・起動・切替](docs/backends.md)を参照。
 
 ## 何が起きるか
 
@@ -103,7 +103,7 @@ herdr agent attach <coordinator の agent 名>
 ```
 
 全タスクをまとめて見たいときは「supervisor を起動して」と伝える（`herdr-supervisor` スキル）。
-すでに起動していれば、その workspace を教えてくれる。以降は supervisor に「いまの状況は？」と聞く。新しいタスクも supervisor に頼めば、
+すでに選択中のバックエンドで起動していれば、その workspace / session を教えてくれる。以降は supervisor に「いまの状況は？」と聞く。新しいタスクも supervisor に頼めば、
 タスク横断の関係を洗ったうえで起動する。
 
 ```bash

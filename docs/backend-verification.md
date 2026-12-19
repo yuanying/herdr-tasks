@@ -1,0 +1,85 @@
+# バックエンドの検証
+
+## 確認済みと未確認の範囲
+
+- Rex CLI は手元の `/opt/homebrew/bin/rex` の `version --json`（1.0.1、API revision 31）、各コマンドの `--help`、同梱の `rex skill show` で確認した。公式の CLI/API と照合し、`server.status`、端末の `process` / `program_status` / `write` のフィールドはインストール済みバイナリのスキーマ文字列でも照合した。Web の最新版だけを対応根拠にしていない。
+- pi 1.10.0 はインストール済みの `ProgramStatusReporter`（idle/working/done/blocked/error を OSC 7501 で通知）と `SessionManager`（最初の user メッセージから JSONL を永続化）を確認した。`rex skill setup` は既存設定に触れるため実行しない。
+- `bash scripts/test-backend.sh` は CLI のモックで実行する。通信・認証・Rex サーバー・実際の pi の連携を検証した結果ではない。
+- coordinator が隔離 Rex 1.0.1 / rev 31 の専用ソケットで `server.version/status`、`new` の完全 ID、`process.child/foreground` と `last_exit=null`、素の Bash で `program_status.records=[]`、`send` / `send-key` / `capture` を実測した。素の Bash では `REX_BLOCK` があり `REX_SERVER` は空だった。このため Unix ソケットの明示と呼び出し元 block の所属照合を実装した。
+- worker の実機実行はツール単位のサンドボックス外許可が下りず、実行していない（通常 HOME の `pi --help` でも既存 trust ロックへの書き込みが拒否された）。実 pi の OSC レコードと前景の照合、ブラケットペーストと JSONL 受領、実 worker / supervisor、隔離 herdr からの往復は未検証。devbox、外部ホスト、既存設定・セッション・認証は対象外。以下は改めて承認された場合の再現手順。
+
+## 実機手順（Mac、独立した一時環境）
+
+次の例は **承認後にのみ** 実行する。worktree のルートで始める。最初のシェルはプロセスの親として最後まで残す。`rex server stop` を既定サーバーには実行しない。
+
+```bash
+repo="$PWD"
+pi_bin="$(command -v pi)"
+rex_bin=/opt/homebrew/bin/rex
+herdr_bin="$(command -v herdr)"
+tmp="$(mktemp -d /tmp/ht-rex.XXXXXX)"
+mkdir -p "$tmp/home" "$tmp/config" "$tmp/data" "$tmp/state" "$tmp/pi" \
+  "$tmp/run" "$tmp/task" "$tmp/supervisor"
+: >"$tmp/rex.lua"
+endpoint="unix://$tmp/rex.sock"
+test_path="$(dirname "$pi_bin"):$(dirname "$herdr_bin"):$PATH"
+# 既存認証の環境変数を継承させず、一時領域のみを指定。
+isolated_env=(env -i PATH="$test_path" HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data"
+  XDG_STATE_HOME="$tmp/state" XDG_RUNTIME_DIR="$tmp/run" PI_CODING_AGENT_DIR="$tmp/pi")
+isolated() { "${isolated_env[@]}" "$@"; }
+# 前景サーバーの PID をこのシェルで保持。外部リスナーを作らない。
+"${isolated_env[@]}" "$rex_bin" server run --listen "$endpoint" --config "$tmp/rex.lua" \
+  --state-dir "$tmp/rex-state" --restore=false --no-fs >"$tmp/rex.log" 2>&1 &
+rex_pid=$!
+rx() { isolated "$rex_bin" --autostart=false -S "$endpoint" "$@"; }
+# ソケットが作られたら実行。失敗したら一時ログを確認し、既定サーバーにフォールバックしない。
+rx api call server.version
+rx api describe server.status --json
+rx new isolated-console --cwd "$tmp" --shell=none --json \
+  --env "HT_TEST_ROOT=$tmp" --env "HT_TEST_REPO=$repo" --env "HERDR_TASKS_REX_ENDPOINT=$endpoint" \
+  -- /bin/bash --noprofile --norc -i
+```
+
+Rex で専用 endpoint に接続し、返された `isolated-console` の session/block を選ぶ。console 内で `rex --autostart=false -S "$HERDR_TASKS_REX_ENDPOINT" whoami --json` と `printf '%s\n' "$HERDR_TASKS_REX_ENDPOINT" "$REX_BLOCK"` で照合する。`REX_SERVER` が空でも構わないが、明示した endpoint と console の完全 ID が一致しなければ止める。アプリの既存設定に接続先を追加しない場合は、元のシェルから **記録した console ID と専用 endpoint** を指定した `rx send` / `rx send-key` で、専用シェルだけに以下のコマンドを入力できる。
+
+```bash
+B="$HT_TEST_REPO/scripts/backend.sh"
+T="$HT_TEST_ROOT/task"
+S="$HT_TEST_ROOT/supervisor"
+bash "$B" detect                       # rex
+bash "$B" claim "$T"
+# 本物のリポジトリや worktree は作らない。cwd だけを模擬する。
+mkdir -p "$T/worktrees/demo"
+printf '# Isolated mock task\n' >"$T/TASK.md"
+bash "$B" start "$T" coord-isolated   # session_id と block_id を控える
+bash "$B" spawn "$T" work-isolated "$T/worktrees/demo"  # block_id を控える
+bash "$B" state "$T" work-isolated    # 起動後 idle
+bash "$B" prompt "$T" work-isolated $'検証です。ファイルは変更せず応答してください。\n2行目です。'
+bash "$B" wait "$T" work-isolated     # done / blocked / error / idle。結果は画面も確認
+bash "$B" read "$T" work-isolated
+bash "$B" claim "$S"
+bash "$B" start "$S" supervisor       # 別 session
+bash "$B" prompt "$S" supervisor '検証です。待機してください。'
+bash "$B" state "$S" supervisor
+```
+
+一時 pi にモデル認証を用意していない場合、モデル応答は `error` / `blocked` になり得る。プロンプト成功はモデル応答ではなく `pi receipt confirmed` を判定基準とする。認証や trust で起動前に停止した場合、既存の設定をコピーしたり無条件に承認したりしない。手元の状態に応じて阻害条件を記録する。
+
+実際の出力スキーマも控える（セッション・ブロックには上で取得した **完全 ID** を使う）。期待は `process.child.pid` / `foreground.pid` / `foreground.cwd`、`last_exit`、`program_status.records[]` の `app/state/owner.pid`。異なれば対応済みと判断しない。
+
+```bash
+rex --autostart=false -S "$HERDR_TASKS_REX_ENDPOINT" block inspect "$WORKER_BLOCK" -s "$TASK_SESSION" --json
+rex --autostart=false -S "$HERDR_TASKS_REX_ENDPOINT" block call -s "$TASK_SESSION" -b "$WORKER_BLOCK" process
+rex --autostart=false -S "$HERDR_TASKS_REX_ENDPOINT" block call -s "$TASK_SESSION" -b "$WORKER_BLOCK" program_status
+bash "$B" start "$T" coord-isolated   # 拒否され、session は増えない
+```
+
+### 既存記録からの往復
+
+1. 元のシェルで `isolated "$herdr_bin" --session "ht-${tmp##*.}"` を起動する。herdr のテスト pane 内で `printf '%s\n' "$HOME" "$XDG_RUNTIME_DIR" "$HERDR_SOCKET_PATH"` を出し、一時 HOME・runtime と一意な検証セッションのソケットであることを確認する。隔離を確認できなければ一覧・起動・停止の操作をしない。`B` と `T` は上と同じ絶対パスをセット。Rex 稼働中に `bash "$B" claim "$T" --verified-stopped` が拒否されることだけを確認する（実運用で `--verified-stopped` は確認後のみ使う）。
+2. `isolated-console` から `bash "$B" stop "$T"`。専用 endpoint の `rex ls --json` で記録した ID が無いことを確認し、移動・detach した block やバックグラウンドプロセスが残っていないことを確認する。次に `bash "$B" retire "$T" --verified-stopped`。`$T/TASK.md` と `$T/worktrees/demo` を残す。
+3. 一時 herdr 内で `bash "$B" claim "$T" --verified-stopped`、`bash "$B" reserve-herdr "$T" coord-isolated "$T"`。`herdr workspace create --cwd <T の絶対パス> --label isolated-task --no-focus` の応答の workspace/pane ID で `bash "$B" record-herdr "$T" <workspace-id>` と `herdr agent start coord-isolated --kind pi --pane <pane-id> -- --model openai/gpt-6.2-sol`。`herdr agent get coord-isolated` と `herdr tab list --workspace <workspace-id>` で確認する。
+4. 同じ herdr 上で対象と cwd を再照合し `herdr workspace close <workspace-id>`。作った一時 workspace と付随プロセスの停止を確認して `bash "$B" retire "$T" --verified-stopped`。Rex console で `claim` → `start` を再実行し、古い ID ではなく別の session ID が生成されること、既存記録が残ることを確認する。
+5. レシート不明、通信不能、または server.instance_id 変化を起こした場合の再送・起動拒否は自動モックで検証する。実機でも確認する場合、専用サーバーを **元のシェルで控えた PID** に `kill -TERM "$rex_pid"; wait "$rex_pid"` して終了させ、同じソケットに別のサーバーを起動する。新サーバーで初期 console を作り直して、旧 active claim からの state/stop/start が拒否されることを見る。接続エラーを停止証明として retire しない。
+
+最後は各自が作った一時 herdr workspace/セッションと専用 Rex のみを終了する。元のシェルで Rex の PID を `wait` した後、一時データを削除してよい。既存セッションや外部ホストの起動・停止はこの手順に含めない。

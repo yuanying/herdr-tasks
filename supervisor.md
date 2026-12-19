@@ -24,9 +24,12 @@ supervisor ディレクトリのファイルに残し、記憶に依存しない
 ## 0. 前提の確認
 
 ```bash
-test "${HERDR_ENV:-}" = 1
+B="<スキルへの絶対パス>/scripts/backend.sh"
+BACKEND="$(bash "$B" detect)"
 pwd
 ```
+
+現在の backend の同一ホスト・同一サーバーだけが監督対象である。Rex は [運用手順](docs/backends.md#supervisor)を使い、別 backend のタスクには接続・介入しない。
 
 **あなたの cwd は supervisor ディレクトリである**（推奨は `~/.local/state/herdr-supervisor/`）。
 タスクディレクトリの親（`~/.local/state/herdr-tasks/`）の中ではない。中に置くと、
@@ -61,7 +64,7 @@ supervisor ディレクトリの記録は、coordinator のタスクディレク
 
 このほかに `AGENTS.md` と `CLAUDE.md` があるが、これは記録ではなく入口である。進捗を書き込まない。
 
-**タスクの状態の正は、各タスクディレクトリの `STATE.md` と herdr の実体にある。**
+**タスクの状態の正は、各タスクディレクトリの `STATE.md` と、選択中のバックエンドで照合した実体にある。**
 `BOARD.md` はそこから毎回導く派生物であり、正ではない。タスクの状態を自分の記録に
 「正」として持たない。持てば、coordinator が更新するたびに食い違う。
 **作り直す前提の一覧は、古くなっても誰も誤らせない。**
@@ -124,6 +127,8 @@ herdr workspace list
 herdr agent list
 ```
 
+上の `herdr` は herdr 選択時のみ。Rex では各タスクの `bash "$B" inspect "$TASK_DIR"` で所属を読み、`check` / `state` でこのサーバーの記録済み coordinator の在否を確かめる。herdr でも稼働枠が別 backend/host/socket のタスクは対象外。Rex の稼働枠が無い旧タスクや通信失敗は「在否未確認」とし、「停止中」の根拠にしない。
+
 タスクディレクトリごとに、まず `STATE.md` の 1 行目を読む。
 
 ```bash
@@ -135,7 +140,7 @@ head -n 1 "$TASK_DIR/STATE.md"
 タスクが何十件あっても一覧を軽く保つためである。本文を読むのは、要判断と停止中の要点を
 拾うとき、状態行が無いときだけである。
 
-coordinator の在否は `herdr agent list` で見る。**`cwd` がタスクディレクトリと完全一致する
+herdr の coordinator の在否は `herdr agent list` で見る。**`cwd` がタスクディレクトリと完全一致する
 agent がいれば、それがそのタスクの coordinator である**（→ ADR 0005。coordinator の cwd は
 常にタスクディレクトリ）。名前は無いことがあるので名前では引かない。TASK.md の「実行環境」に
 書かれた agent 名・workspace ID と食い違っていれば、要点に書く。
@@ -149,7 +154,8 @@ agent がいれば、それがそのタスクの coordinator である**（→ A
 |---|---|---|
 | `進行中` | いる | 進行中 |
 | `要判断` | いる | 要判断 |
-| `進行中` / `要判断` | いない | **停止中** |
+| `進行中` / `要判断` | 現在の backend で不在確認済み | **停止中** |
+| `進行中` / `要判断` | 範囲外・通信不能など不明 | **監督範囲外・在否未確認**（介入しない） |
 | `完遂` / `中止` | — | 完遂・中止 |
 | 無い | — | 中身から推定する（下記） |
 | `TASK.md` も `STATE.md` も無い | — | 対象外 |
@@ -251,9 +257,7 @@ agent がいれば、それがそのタスクの coordinator である**（→ A
 関係する coordinator に知らせたほうがよい関係は、**ユーザーに確認してから** 取り次ぐ。
 何を、どの coordinator に、なぜ伝えるかを示して承認を取る。
 
-取り次ぐ前に、相手の coordinator が `idle` か `blocked` であることを `herdr agent get` で
-確かめる。`working` の間に送ると、着弾を確認できない（`prompt-agent.sh` は状態の遷移で
-着弾を見ている）。
+取り次ぐ前に、相手の coordinator を現在のバックエンドで照合し、`idle` か `done` であることを `herdr agent get` または Rex の `backend.sh state` で確かめる。`working` や `blocked` に通常のプロンプトを送らない。Rex の取り次ぎは `bash "$B" prompt "$TASK_DIR" "$COORD_NAME" "<下と同じ文面>"`。
 
 ```bash
 <スキルのパス>/scripts/prompt-agent.sh "$COORD_NAME" \
@@ -293,9 +297,8 @@ supervisor が呼び出し元を担うときの違いは次のとおり。
 
 1. 送る先のタスク・質問・回答の文面をユーザーに示して確認する。**回答を要約し直したり、
    自分の判断を足したりしない。** 判断したのはユーザーであり、あなたではない。
-2. coordinator が生きていて `idle` か `blocked` であることを確かめる。
-   生きていなければ、先に下の「停止した coordinator を立て直す」を行う。
-3. 送る。
+2. coordinator が同じバックエンドで生きていて `idle` か `done` であることを確かめる。`blocked` なら内容を確認し、運用者が入力可能な状態へ戻す。結果不明のまま立て直さず、停止を確認できたときだけ下の手順を行う。
+3. 上と同じ送信手段で送る。以下は herdr の例。
 
 ```bash
 <スキルのパス>/scripts/prompt-agent.sh "$COORD_NAME" \
@@ -327,7 +330,7 @@ supervisor が呼び出し元を担うときの違いは次のとおり。
   用意するとき（`SKILL.md` 手順 8 まで）だけである。既存タスクの `STATE.md` に状態行を書き足すこともしない
   （→ ADR 0006）。`STATE.md` は coordinator が毎回まるごと上書きするため、外から足した行は
   次の上書きで消えるか、coordinator の書いた内容と食い違う。
-- **常時監視しない。** coordinator に `herdr agent wait` を張らない。一覧も、聞かれたときに
+- **常時監視しない。** coordinator に `herdr agent wait` や Rex の `backend.sh wait` を張らない。一覧も、聞かれたときに
   だけ作る。要判断になった coordinator は自分で通知を出す（→ `coordinator.md` 手順 7）。
   supervisor が全タスクを見張れば、その通知を二重にするだけで、タスクの数だけ待機を抱える。
 - **ユーザーの確認なしに介入しない。** 取り次ぎ・立て直し・新規タスクの起動は、

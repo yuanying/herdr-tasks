@@ -18,7 +18,7 @@ coordinator がそれらを取りまとめる。
 全タスクを束ねる **supervisor** は別スキル `herdr-supervisor`（同リポジトリの
 `skills/herdr-supervisor/`）で起動する。手順書は `supervisor.md` にある（→ ADR 0006）。
 
-このスキルは特定の Coding Agent に依存しない。`herdr` CLI と `git`、`ghq` があれば動く。
+バックエンドは起動元で判定する。herdr 上では従来の CLI と agent kind、Rex 上では session / window / block と pi を使う。両方を同時に操作せず、切替は停止後の復旧とする（[バックエンドの運用](docs/backends.md)）。
 
 ## 役割
 
@@ -39,10 +39,11 @@ coordinator がそれらを取りまとめる。
 ## 前提条件
 
 ```bash
-test "${HERDR_ENV:-}" = 1
+B="<このスキルへの絶対パス>/scripts/backend.sh"
+BACKEND="$(bash "$B" detect)"
 ```
 
-これが失敗する場合は herdr の中にいない。その旨を伝えて中止する。
+判定できなければ中止する。以下の herdr コマンドは herdr の場合だけ使う。Rex の具体的なコマンドと対応バージョンは [バックエンドの運用](docs/backends.md) に従う。
 
 ## 命名規則
 
@@ -80,7 +81,10 @@ issue 由来かどうかを判断し、上の命名規則に従って `TASK_NAME
 ```bash
 TASK_DIR="$HOME/.local/state/herdr-tasks/$TASK_NAME"
 mkdir -p "$TASK_DIR/notes/workers"
+bash "$B" claim "$TASK_DIR"
 ```
+
+claim が拒否されたら新規作成しない。[停止と再開](docs/backends.md#停止と再開)に従い実体を確認する。
 
 `$TASK_DIR/TASK.md` に以下を書く。**coordinator が受け取れる文脈はこのファイルだけ**なので、
 会話の中で決まったことを省略せずに書き切る。
@@ -152,7 +156,11 @@ ghq list --full-path
 タスクに関係しそうなリポジトリを絞り込み、必要なら中を検索して確証を得てから TASK.md に明記する。
 ここで特定しきれない部分だけを「調査対象」として残す。
 
-### 4. coordinator workspace を作る
+### 4. coordinator workspace / session を作る
+
+Rex の場合、ここから手順 6 までは `bash "$B" start "$TASK_DIR" "$COORD_NAME"` の一操作で行う。`TASK.md` の実行環境に Rex と応答の session / block ID、pi の kind を記録し、手順 7 に進む。Rex 上の poteto-mode は実行しない。
+
+herdr の場合は、workspace 作成前に `bash "$B" reserve-herdr "$TASK_DIR" "$COORD_NAME" "$TASK_DIR"`。
 
 **cwd は常にタスクディレクトリである。** 呼び出し元のリポジトリが対象に含まれていても、
 そのリポジトリの worktree を coordinator の root tab にしない。coordinator は実装せず、
@@ -163,7 +171,7 @@ herdr workspace create --cwd "$TASK_DIR" --label "$TASK_NAME" --no-focus
 ```
 
 応答 JSON から `.result.workspace.workspace_id` と `.result.root_pane.pane_id` を読む。
-ID は応答から取る。推測しない。
+ID は応答から取る。推測しない。`bash "$B" record-herdr "$TASK_DIR" "$WORKSPACE_ID"` にその workspace ID を保存する。
 
 ### 5. agent kind を決める
 
@@ -183,7 +191,9 @@ herdr agent start "$COORD_NAME" --kind "$KIND" --pane "$ROOT_PANE"
 
 ### 7. タスクを渡す
 
-`--wait` は付けない。投げたら戻る。
+Rex では `bash "$B" prompt "$TASK_DIR" "$COORD_NAME" "<下と同じ指示文>"` を使う。pi のレシートが無ければ不明として止め、自動再送しない。
+
+herdr では `--wait` は付けない。投げたら戻る。
 
 **送信前に agent がプロンプトを受け付けられる状態になるまで待ち、送信後に着弾を確認する。**
 手書きのポーリング処理を作らず、このスキルのスクリプトを使う。
@@ -201,7 +211,7 @@ herdr agent start "$COORD_NAME" --kind "$KIND" --pane "$ROOT_PANE"
 フォーカスは移さない。ユーザーに以下を伝えて終了する。
 
 - タスク名と workspace ラベル
-- coordinator の agent 名（`herdr agent attach <名前>` で覗ける旨）
+- coordinator の agent 名（herdr は `herdr agent attach <名前>`、Rex は `bash "$B" read "$TASK_DIR" <名前>` または Rex UI から確認）
 - タスクディレクトリのパス
 - 対象リポジトリ（判明している分）
 - すべての worker が同じ workspace のリポジトリ別 tab に作られる旨
@@ -254,6 +264,10 @@ worktree と完全一致することを確認する。一致した場合だけ�
 入力欄に残っているだけなのか、agent がすでに処理したのかを確認してから再送可否を判断する。
 
 ## coordinator が停止した場合の再開
+
+最初に [停止と再開](docs/backends.md#停止と再開)を見る。backend を切り替える場合、または Rex の保存済み実体と現在の server instance が違う場合は必ずその手順に従う。古い workspace/session ID を別の backend に渡さない。稼働中の Rex coordinator は `state` / `read`、着弾確認つきの `prompt` で再接続する。実体を確認できない場合は停止とは見なさない。
+
+以下は **同じ herdr 内の従来の再接続**。稼働枠がある場合に新しい workspace を作る前は、古い workspace/agent の確認を運用者と行い、停止と再開の手順を使う。
 
 セッションのクリア、コンテキストの喪失、プロセスの停止で coordinator の会話文脈は失われる。
 タスクディレクトリは固定パスに残るため、そこから読み直させれば再開できる。**呼び出し元の
