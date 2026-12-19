@@ -39,4 +39,3 @@ Rex は CLI と server API で完全 ID を返し、所属・端末プロセス�
 
 - [Rex — The CLI: Command Targets / Machine-Readable Output](https://www.superlogical.com/rex/docs/automate/cli.md)、[Server API: Discovering Methods](https://www.superlogical.com/rex/docs/automate/server-api.md)、[Program Status Protocol: States](https://www.superlogical.com/rex/docs/build/program-status.md)（2026-12-19 確認）。
 - インストール済み Rex の `version --json`、`skill show` とコマンドの `--help`、pi の `ProgramStatusReporter` と `SessionManager._persist`（2026-12-19 確認）。実機プローブの範囲は [バックエンドの検証](../backend-verification.md#確認済みと未確認の範囲)。
-EOF
