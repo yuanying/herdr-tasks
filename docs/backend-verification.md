@@ -46,21 +46,21 @@ Rex で専用 endpoint に接続し、返された `isolated-console` の sessio
 B="$HT_TEST_REPO/scripts/backend.sh"
 T="$HT_TEST_ROOT/task"
 S="$HT_TEST_ROOT/supervisor"
-bash "$B" detect                       # rex
-bash "$B" claim "$T"
+"$B" detect                       # rex
+"$B" claim "$T"
 # 本物のリポジトリや worktree は作らない。cwd だけを模擬する。
 mkdir -p "$T/worktrees/demo"
 printf '# Isolated mock task\n' >"$T/TASK.md"
-bash "$B" start "$T" coord-isolated   # session_id と block_id を控える
-bash "$B" spawn "$T" work-isolated "$T/worktrees/demo"  # block_id を控える
-bash "$B" state "$T" work-isolated    # 起動後 idle
-bash "$B" prompt "$T" work-isolated $'検証です。ファイルは変更せず応答してください。\n2行目です。'
-bash "$B" wait "$T" work-isolated     # done / blocked / error / idle。結果は画面も確認
-bash "$B" read "$T" work-isolated
-bash "$B" claim "$S"
-bash "$B" start "$S" supervisor       # 別 session
-bash "$B" prompt "$S" supervisor '検証です。待機してください。'
-bash "$B" state "$S" supervisor
+"$B" start "$T" coord-isolated   # session_id と block_id を控える
+"$B" spawn "$T" work-isolated "$T/worktrees/demo"  # block_id を控える
+"$B" state "$T" work-isolated    # 起動後 idle
+"$B" prompt "$T" work-isolated $'検証です。ファイルは変更せず応答してください。\n2行目です。'
+"$B" wait "$T" work-isolated     # done / blocked / error / idle。結果は画面も確認
+"$B" read "$T" work-isolated
+"$B" claim "$S"
+"$B" start "$S" supervisor       # 別 session
+"$B" prompt "$S" supervisor '検証です。待機してください。'
+"$B" state "$S" supervisor
 ```
 
 一時 pi にモデル認証を用意していない場合、モデル応答は `error` / `blocked` になり得る。プロンプト成功はモデル応答ではなく `pi receipt confirmed` を判定基準とする。認証や trust で起動前に停止した場合、既存の設定をコピーしたり無条件に承認したりしない。手元の状態に応じて阻害条件を記録する。
@@ -71,15 +71,15 @@ bash "$B" state "$S" supervisor
 rex --autostart=false -S "$HERDR_TASKS_REX_ENDPOINT" block inspect "$WORKER_BLOCK" -s "$TASK_SESSION" --json
 rex --autostart=false -S "$HERDR_TASKS_REX_ENDPOINT" block call -s "$TASK_SESSION" -b "$WORKER_BLOCK" process
 rex --autostart=false -S "$HERDR_TASKS_REX_ENDPOINT" block call -s "$TASK_SESSION" -b "$WORKER_BLOCK" program_status
-bash "$B" start "$T" coord-isolated   # 拒否され、session は増えない
+"$B" start "$T" coord-isolated   # 拒否され、session は増えない
 ```
 
 ### 既存記録からの往復
 
-1. 元のシェルで `isolated "$herdr_bin" --session "ht-${tmp##*.}"` を起動する。herdr のテスト pane 内で `printf '%s\n' "$HOME" "$XDG_RUNTIME_DIR" "$HERDR_SOCKET_PATH"` を出し、一時 HOME・runtime と一意な検証セッションのソケットであることを確認する。隔離を確認できなければ一覧・起動・停止の操作をしない。`B` と `T` は上と同じ絶対パスをセット。Rex 稼働中に `bash "$B" claim "$T" --verified-stopped` が拒否されることだけを確認する（実運用で `--verified-stopped` は確認後のみ使う）。
-2. `isolated-console` から `bash "$B" stop "$T"`。専用 endpoint の `rex ls --json` で記録した ID が無いことを確認し、移動・detach した block やバックグラウンドプロセスが残っていないことを確認する。次に `bash "$B" retire "$T" --verified-stopped`。`$T/TASK.md` と `$T/worktrees/demo` を残す。
-3. 一時 herdr 内で `bash "$B" claim "$T" --verified-stopped`、`bash "$B" reserve-herdr "$T" coord-isolated "$T"`。`herdr workspace create --cwd <T の絶対パス> --label isolated-task --no-focus` の応答の workspace/pane ID で `bash "$B" record-herdr "$T" <workspace-id>` と `herdr agent start coord-isolated --kind pi --pane <pane-id> -- --model openai/gpt-6.2-sol`。`herdr agent get coord-isolated` と `herdr tab list --workspace <workspace-id>` で確認する。
-4. 同じ herdr 上で対象と cwd を再照合し `herdr workspace close <workspace-id>`。作った一時 workspace と付随プロセスの停止を確認して `bash "$B" retire "$T" --verified-stopped`。Rex console で `claim` → `start` を再実行し、古い ID ではなく別の session ID が生成されること、既存記録が残ることを確認する。
+1. 元のシェルで `isolated "$herdr_bin" --session "ht-${tmp##*.}"` を起動する。herdr のテスト pane 内で `printf '%s\n' "$HOME" "$XDG_RUNTIME_DIR" "$HERDR_SOCKET_PATH"` を出し、一時 HOME・runtime と一意な検証セッションのソケットであることを確認する。隔離を確認できなければ一覧・起動・停止の操作をしない。`B` と `T` は上と同じ絶対パスをセット。Rex 稼働中に `"$B" claim "$T" --verified-stopped` が拒否されることだけを確認する（実運用で `--verified-stopped` は確認後のみ使う）。
+2. `isolated-console` から `"$B" stop "$T"`。専用 endpoint の `rex ls --json` で記録した ID が無いことを確認し、移動・detach した block やバックグラウンドプロセスが残っていないことを確認する。次に `"$B" retire "$T" --verified-stopped`。`$T/TASK.md` と `$T/worktrees/demo` を残す。
+3. 一時 herdr 内で `"$B" claim "$T" --verified-stopped`、`"$B" reserve-herdr "$T" coord-isolated "$T"`。`herdr workspace create --cwd <T の絶対パス> --label isolated-task --no-focus` の応答の workspace/pane ID で `"$B" record-herdr "$T" <workspace-id>` と `herdr agent start coord-isolated --kind pi --pane <pane-id> -- --model openai/gpt-6.2-sol`。`herdr agent get coord-isolated` と `herdr tab list --workspace <workspace-id>` で確認する。
+4. 同じ herdr 上で対象と cwd を再照合し `herdr workspace close <workspace-id>`。作った一時 workspace と付随プロセスの停止を確認して `"$B" retire "$T" --verified-stopped`。Rex console で `claim` → `start` を再実行し、古い ID ではなく別の session ID が生成されること、既存記録が残ることを確認する。
 5. レシート不明、通信不能、または server.instance_id 変化を起こした場合の再送・起動拒否は自動モックで検証する。実機でも確認する場合、専用サーバーを **元のシェルで控えた PID** に `kill -TERM "$rex_pid"; wait "$rex_pid"` して終了させ、同じソケットに別のサーバーを起動する。新サーバーで初期 console を作り直して、旧 active claim からの state/stop/start が拒否されることを見る。接続エラーを停止証明として retire しない。
 
 最後は各自が作った一時 herdr workspace/セッションと専用 Rex のみを終了する。元のシェルで Rex の PID を `wait` した後、一時データを削除してよい。既存セッションや外部ホストの起動・停止はこの手順に含めない。

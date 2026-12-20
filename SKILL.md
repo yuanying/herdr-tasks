@@ -39,8 +39,8 @@ coordinator がそれらを取りまとめる。
 ## 前提条件
 
 ```bash
-B="<このスキルへの絶対パス>/scripts/backend.sh"
-BACKEND="$(bash "$B" detect)"
+B="<このスキルへの絶対パス>/scripts/backend.sh"  # 実行時は展開した絶対パスを直接書く
+"$B" detect
 ```
 
 判定できなければ中止する。以下の herdr コマンドは herdr の場合だけ使う。Rex の具体的なコマンドと対応バージョンは [バックエンドの運用](docs/backends.md) に従う。
@@ -81,7 +81,7 @@ issue 由来かどうかを判断し、上の命名規則に従って `TASK_NAME
 ```bash
 TASK_DIR="$HOME/.local/state/herdr-tasks/$TASK_NAME"
 mkdir -p "$TASK_DIR/notes/workers"
-bash "$B" claim "$TASK_DIR"
+"$B" claim "$TASK_DIR"
 ```
 
 claim が拒否されたら新規作成しない。[停止と再開](docs/backends.md#停止と再開)に従い実体を確認する。
@@ -158,9 +158,9 @@ ghq list --full-path
 
 ### 4. coordinator workspace / session を作る
 
-Rex の場合、ここから手順 6 までは `bash "$B" start "$TASK_DIR" "$COORD_NAME"` の一操作で行う。`TASK.md` の実行環境に Rex と応答の session / block ID、pi の kind を記録し、手順 7 に進む。Rex 上の poteto-mode は実行しない。
+Rex の場合、ここから手順 6 までは `"$B" start "$TASK_DIR" "$COORD_NAME"` の一操作で行う。`TASK.md` の実行環境に Rex と応答の session / block ID、pi の kind を記録し、手順 7 に進む。Rex 上の poteto-mode は実行しない。
 
-herdr の場合は、workspace 作成前に `bash "$B" reserve-herdr "$TASK_DIR" "$COORD_NAME" "$TASK_DIR"`。
+herdr の場合は、workspace 作成前に `"$B" reserve-herdr "$TASK_DIR" "$COORD_NAME" "$TASK_DIR"`。
 
 **cwd は常にタスクディレクトリである。** 呼び出し元のリポジトリが対象に含まれていても、
 そのリポジトリの worktree を coordinator の root tab にしない。coordinator は実装せず、
@@ -171,7 +171,7 @@ herdr workspace create --cwd "$TASK_DIR" --label "$TASK_NAME" --no-focus
 ```
 
 応答 JSON から `.result.workspace.workspace_id` と `.result.root_pane.pane_id` を読む。
-ID は応答から取る。推測しない。`bash "$B" record-herdr "$TASK_DIR" "$WORKSPACE_ID"` にその workspace ID を保存する。
+ID は応答から取る。推測しない。`"$B" record-herdr "$TASK_DIR" "$WORKSPACE_ID"` にその workspace ID を保存する。
 
 ### 5. agent kind を決める
 
@@ -191,7 +191,7 @@ herdr agent start "$COORD_NAME" --kind "$KIND" --pane "$ROOT_PANE"
 
 ### 7. タスクを渡す
 
-Rex では `bash "$B" prompt "$TASK_DIR" "$COORD_NAME" "<下と同じ指示文>"` を使う。pi のレシートが無ければ不明として止め、自動再送しない。
+Rex では `"$B" prompt "$TASK_DIR" "$COORD_NAME" "<下と同じ指示文>"` を使う。pi のレシートが無ければ不明として止め、自動再送しない。
 
 herdr では `--wait` は付けない。投げたら戻る。
 
@@ -211,7 +211,7 @@ herdr では `--wait` は付けない。投げたら戻る。
 フォーカスは移さない。ユーザーに以下を伝えて終了する。
 
 - タスク名と workspace ラベル
-- coordinator の agent 名（herdr は `herdr agent attach <名前>`、Rex は `bash "$B" read "$TASK_DIR" <名前>` または Rex UI から確認）
+- coordinator の agent 名（herdr は `herdr agent attach <名前>`、Rex は `"$B" read "$TASK_DIR" <名前>` または Rex UI から確認）
 - タスクディレクトリのパス
 - 対象リポジトリ（判明している分）
 - すべての worker が同じ workspace のリポジトリ別 tab に作られる旨
