@@ -22,11 +22,11 @@
 どちらかが読めなければその旨を報告し、従来モードに黙って切り替えない。行が無ければ従来どおり進める。
 
 ```bash
-B="<スキルへの絶対パス>/scripts/backend.sh"
-BACKEND="$(bash "$B" detect)"
+B="<スキルへの絶対パス>/scripts/backend.sh"  # 実行時は展開した絶対パスを直接書く
+"$B" detect
 ```
 
-[バックエンドの運用](docs/backends.md)に従う。管理下なら `bash "$B" check "$PWD"` と `bash "$B" session "$PWD"` で稼働枠を照合する。herdr では `HERDR_WORKSPACE_ID`、Rex では保存した session ID がタスク全体の唯一の実体である。過去の ID や別バックエンドの ID は使わない。
+[バックエンドの運用](docs/backends.md)に従う。管理下なら `"$B" check "$PWD"` と `"$B" session "$PWD"` で稼働枠を照合する。herdr では `HERDR_WORKSPACE_ID`、Rex では保存した session ID がタスク全体の唯一の実体である。過去の ID や別バックエンドの ID は使わない。
 
 **あなたの cwd はタスクディレクトリであり、対象リポジトリの作業ツリーではない**（→ ADR 0005）。
 そこに `AGENTS.md` が無ければ、この規約より前に作られたタスクディレクトリである。
@@ -290,7 +290,7 @@ mkdir -p "$TASK_DIR/worktrees"
 ~/bin/herdr-task-worktree --repo "$REPO_PATH" --path "$WORKTREE_PATH" --branch "$BRANCH" --base "$BASE_SHA"
 ```
 
-herdr なら、管理下のタスクではまず `bash "$B" reserve-herdr "$TASK_DIR" "$WORKER_NAME" "$WORKTREE_PATH"`。その後は従来の `herdr tab create --workspace <現在の workspace ID> --cwd <worktree> --label <repo> --no-focus` と、応答の pane ID を指定する `herdr agent start <worker 名> --kind pi --pane <pane ID> -- --model openai/gpt-6.2-sol` を使う。Rex なら `bash "$B" spawn "$TASK_DIR" "$WORKER_NAME" "$WORKTREE_PATH"` で window 作成と pi 起動をまとめて行い、応答の block ID を状態表に控える。
+herdr なら、管理下のタスクではまず `"$B" reserve-herdr "$TASK_DIR" "$WORKER_NAME" "$WORKTREE_PATH"`。その後は従来の `herdr tab create --workspace <現在の workspace ID> --cwd <worktree> --label <repo> --no-focus` と、応答の pane ID を指定する `herdr agent start <worker 名> --kind pi --pane <pane ID> -- --model openai/gpt-6.2-sol` を使う。Rex なら `"$B" spawn "$TASK_DIR" "$WORKER_NAME" "$WORKTREE_PATH"` で window 作成と pi 起動をまとめて行い、応答の block ID を状態表に控える。
 
 - `BASE_SHA` は必ず `STATE.md` の状態表に記録する。「デフォルトブランチの最新」は時間で
   動くため、記録しないと後から同じ差分を再現できない。
@@ -330,7 +330,7 @@ worker への指示は **プロンプトに直接書かず**、先にファイ�
 待つことで並列化する。指示を読んで要約しただけで止まる agent があるため、確認を待たずに
 完了条件まで進めることも明示する。
 
-Rex なら `bash "$B" prompt "$TASK_DIR" "$WORKER_NAME" "<下と同じ指示文>"` を使う。レシート不明なら [運用手順](docs/backends.md) に従い、再送しない。
+Rex なら `"$B" prompt "$TASK_DIR" "$WORKER_NAME" "<下と同じ指示文>"` を使う。レシート不明なら [運用手順](docs/backends.md) に従い、再送しない。
 
 **`herdr agent start` の直後に prompt を投げるとテキストが消えることがある。**
 送信前後の判定を共通化したスクリプトを使う。Codex の初回起動では、session ID が最初の入力後に
@@ -350,7 +350,7 @@ worker が起動したのに一向に動き出さない場合、まず疑うの�
 
 ## 7. 監視とエスカレーション
 
-起動後は各 worker の状態を追う。Rex は `bash "$B" state "$TASK_DIR" "$WORKER_NAME"` と `bash "$B" read "$TASK_DIR" "$WORKER_NAME"` を使う。着弾確定後の完了待ちは `bash "$B" wait "$TASK_DIR" "$WORKER_NAME"` をバックグラウンドに置く。通信不能は待ちの失敗として扱い、agent の停止と見なさない。以下の直接 CLI と `--until` は herdr の場合のみ。
+起動後は各 worker の状態を追う。Rex は `"$B" state "$TASK_DIR" "$WORKER_NAME"` と `"$B" read "$TASK_DIR" "$WORKER_NAME"` を使う。着弾確定後の完了待ちは `"$B" wait "$TASK_DIR" "$WORKER_NAME"` をバックグラウンドに置く。通信不能は待ちの失敗として扱い、agent の停止と見なさない。以下の直接 CLI と `--until` は herdr の場合のみ。
 
 ```bash
 herdr agent list
@@ -437,7 +437,7 @@ worker の pi が許可や確認のダイアログ（sandbox の外での実行�
 （sandbox は 10 分で拒否として閉じる）、誰も答えなければ worker は拒否されたものとして進む。
 
 1. **読む。** herdr は `herdr agent read "$WORKER_NAME" --source visible`、Rex は
-   `bash "$B" read "$TASK_DIR" "$WORKER_NAME"`。タイトル、コマンドやパス、理由、選択肢を確かめ、
+   `"$B" read "$TASK_DIR" "$WORKER_NAME"`。タイトル、コマンドやパス、理由、選択肢を確かめ、
    worker の指示ファイルの担当範囲と照らす。
 2. **判断する。** 次の範囲なら coordinator が決める。
    - 担当範囲の作業で、このタスクの worktree かタスクディレクトリの中で完結する操作
@@ -458,7 +458,7 @@ worker の pi が許可や確認のダイアログ（sandbox の外での実行�
 
    ```bash
    <スキルのパス>/scripts/answer-agent.sh "$WORKER_NAME" "<タイトルの 1 行目>" "<選択肢>"  # herdr
-   bash "$B" answer "$TASK_DIR" "$WORKER_NAME" "<タイトルの 1 行目>" "<選択肢>"             # Rex
+   "$B" answer "$TASK_DIR" "$WORKER_NAME" "<タイトルの 1 行目>" "<選択肢>"  # Rex
    ```
 
    どちらも、画面の一番下にそのタイトルのダイアログがあり、選択肢が 1 つだけ一致するときだけ
@@ -545,7 +545,7 @@ herdr tab close <worker の tab_id>  # herdr の場合
 ~/bin/herdr-task-worktree remove --path "$WORKTREE_PATH"
 ```
 
-Rex の場合は `bash "$B" close-worker "$TASK_DIR" "$WORKER_NAME"` で記録済み block を閉じる。いずれも実体の停止を確認してから worktree を外す。
+Rex の場合は `"$B" close-worker "$TASK_DIR" "$WORKER_NAME"` で記録済み block を閉じる。いずれも実体の停止を確認してから worktree を外す。
 
 閉じた単位の行は `STATE.md` の状態表から落とす。`STATE.md` はいまの姿だけを映す。
 

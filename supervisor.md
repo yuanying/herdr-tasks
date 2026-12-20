@@ -24,8 +24,8 @@ supervisor ディレクトリのファイルに残し、記憶に依存しない
 ## 0. 前提の確認
 
 ```bash
-B="<スキルへの絶対パス>/scripts/backend.sh"
-BACKEND="$(bash "$B" detect)"
+B="<スキルへの絶対パス>/scripts/backend.sh"  # 実行時は展開した絶対パスを直接書く
+"$B" detect
 pwd
 ```
 
@@ -127,7 +127,7 @@ herdr workspace list
 herdr agent list
 ```
 
-上の `herdr` は herdr 選択時のみ。Rex では各タスクの `bash "$B" inspect "$TASK_DIR"` で所属を読み、`check` / `state` でこのサーバーの記録済み coordinator の在否を確かめる。herdr でも稼働枠が別 backend/host/socket のタスクは対象外。Rex の稼働枠が無い旧タスクや通信失敗は「在否未確認」とし、「停止中」の根拠にしない。
+上の `herdr` は herdr 選択時のみ。Rex では各タスクの `"$B" inspect "$TASK_DIR"` で所属を読み、`check` / `state` でこのサーバーの記録済み coordinator の在否を確かめる。herdr でも稼働枠が別 backend/host/socket のタスクは対象外。Rex の稼働枠が無い旧タスクや通信失敗は「在否未確認」とし、「停止中」の根拠にしない。
 
 タスクディレクトリごとに、まず `STATE.md` の 1 行目を読む。
 
@@ -257,7 +257,7 @@ agent がいれば、それがそのタスクの coordinator である**（→ A
 関係する coordinator に知らせたほうがよい関係は、**ユーザーに確認してから** 取り次ぐ。
 何を、どの coordinator に、なぜ伝えるかを示して承認を取る。
 
-取り次ぐ前に、相手の coordinator を現在のバックエンドで照合し、`idle` か `done` であることを `herdr agent get` または Rex の `backend.sh state` で確かめる。`working` や `blocked` に通常のプロンプトを送らない。Rex の取り次ぎは `bash "$B" prompt "$TASK_DIR" "$COORD_NAME" "<下と同じ文面>"`。
+取り次ぐ前に、相手の coordinator を現在のバックエンドで照合し、`idle` か `done` であることを `herdr agent get` または Rex の `backend.sh state` で確かめる。`working` や `blocked` に通常のプロンプトを送らない。Rex の取り次ぎは `"$B" prompt "$TASK_DIR" "$COORD_NAME" "<下と同じ文面>"`。
 
 ```bash
 <スキルのパス>/scripts/prompt-agent.sh "$COORD_NAME" \
