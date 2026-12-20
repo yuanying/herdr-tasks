@@ -102,7 +102,7 @@ claim が拒否されたら新規作成しない。[停止と再開](docs/backen
 - **完了条件** — 通すべきテストコマンドを具体的に書く。
 - **参考情報** — issue URL、関連ファイル、既存の議論、ADR。
 - **実行環境** — このスキルが置かれているディレクトリの絶対パス。coordinator と worker が
-  手順書を読むために使う。workspace ID・root pane ID・agent kind は手順 5 の後に追記する。
+  手順書を読むために使う。役割別の agent / モデルをこのタスクだけ変えるなら、起動前に[設定行](docs/backends.md#役割別の-agent-とモデル)をここに書く。workspace ID・root pane ID・起動した agent とモデルは起動時の事実として追記する。
   ユーザーがこのタスクを poteto-mode で進めるよう指定した場合だけ、この節に
   `- poteto-mode: 有効` を 1 行追加する。指定が無ければ行ごと省略する。有効化する前に
   `~/.agents/skills/poteto-mode/SKILL.md` が読めることを確かめる。
@@ -158,9 +158,9 @@ ghq list --full-path
 
 ### 4. coordinator workspace / session を作る
 
-Rex の場合、ここから手順 6 までは `"$B" start "$TASK_DIR" "$COORD_NAME"` の一操作で行う。`TASK.md` の実行環境に Rex と応答の session / block ID、pi の kind を記録し、手順 7 に進む。Rex 上の poteto-mode は実行しない。
+Rex の場合、ここから手順 6 までは `"$B" start "$TASK_DIR" "$COORD_NAME"` の一操作で行う。1 回だけ上書きする場合は `--agent` / `--model` を付ける。`TASK.md` の実行環境に Rex と応答の session / block ID、agent とモデルを記録し、手順 7 に進む。Rex 上の poteto-mode は実行しない。
 
-herdr の場合は、workspace 作成前に `"$B" reserve-herdr "$TASK_DIR" "$COORD_NAME" "$TASK_DIR"`。
+herdr の場合は、workspace 作成前に手順 5 の `model-plan` で対応する組み合わせを確認し、`"$B" reserve-herdr "$TASK_DIR" "$COORD_NAME" "$TASK_DIR"`。
 
 **cwd は常にタスクディレクトリである。** 呼び出し元のリポジトリが対象に含まれていても、
 そのリポジトリの worktree を coordinator の root tab にしない。coordinator は実装せず、
@@ -173,21 +173,21 @@ herdr workspace create --cwd "$TASK_DIR" --label "$TASK_NAME" --no-focus
 応答 JSON から `.result.workspace.workspace_id` と `.result.root_pane.pane_id` を読む。
 ID は応答から取る。推測しない。`"$B" record-herdr "$TASK_DIR" "$WORKSPACE_ID"` にその workspace ID を保存する。
 
-### 5. agent kind を決める
+### 5. coordinator の agent とモデルを決める（herdr）
 
-既定は呼び出し元と同じ kind。`herdr agent list` の中から `pane_id` が `$HERDR_PANE_ID` の
-エントリを探し、その `agent` を使う。ユーザーから指定があればそれを優先する。
+`"$B" model-plan "$TASK_DIR" coordinator` の出力を使う。既定は pi / Opus であり、呼び出し元の種類には依存しない。[役割別の設定](docs/backends.md#役割別の-agent-とモデル)に従ってタスク・ユーザー設定を読み、1 回だけの `--agent` / `--model` があればそれを優先する。
 
-決めた kind と、手順 4 の応答から得た workspace ID・root pane ID を TASK.md の「実行環境」に
-追記する。coordinator が停止しても、この記述を起点に workspace と agent を立て直せる。
+計画の `agent:` / `model:` を手順 6 の `KIND` / `MODEL` に使う。起動した値と workspace ID・root pane ID を TASK.md の「実行環境」に結果として記録する。
 
 ### 6. coordinator を起動する
 
 root pane はシェルプロンプトの状態にある。そこに agent を起動する。
 
 ```bash
-herdr agent start "$COORD_NAME" --kind "$KIND" --pane "$ROOT_PANE"
+herdr agent start "$COORD_NAME" --kind "$KIND" --pane "$ROOT_PANE" -- --model "$MODEL"
 ```
+
+実行時は引数を具体値に展開した単独コマンドにする。`model-plan` をパイプやコマンド置換で接続しない。
 
 ### 7. タスクを渡す
 
@@ -294,13 +294,12 @@ herdr workspace list
 - **workspace がない**: 「呼び出し元の手順」4 に従い、既存のタスクディレクトリを cwd に、タスク名を
   ラベルにして workspace を作り直す。新しい workspace ID と `ROOT_PANE` は作成時の応答から取る。
 
-agent を起動し直す場合は、下のコマンドを使う。`$COORD_NAME` と `$KIND` は TASK.md の
-「実行環境」と命名規則から決まる。workspace を作り直した場合は、再開のプロンプトに
+agent を起動し直す場合は、下のコマンドを使う。`$COORD_NAME` は TASK.md の「実行環境」と命名規則から決める。`KIND` / `MODEL` は `model-plan` の `coordinator` 役で解決する。以前の起動に一回限りの指定があった場合は、再開にも適用するかを確認する。workspace を作り直した場合は、再開のプロンプトに
 新しい workspace ID と root pane ID を添え、**再開判定の前に TASK.md の「実行環境」の両方の値を
 更新する**よう指示する。TASK.md を直すのは再開した coordinator である。
 
 ```bash
-herdr agent start "$COORD_NAME" --kind "$KIND" --pane "$ROOT_PANE"
+herdr agent start "$COORD_NAME" --kind "$KIND" --pane "$ROOT_PANE" -- --model "$MODEL"
 <スキルのパス>/scripts/prompt-agent.sh "$COORD_NAME" \
   "あなたはこのタスクの coordinator です。これは中断からの再開です。まず <スキルのパス>/coordinator.md を読み、次に $TASK_DIR/TASK.md と $TASK_DIR/STATE.md を読んで、再開判定の手順から始めてください。"
 ```

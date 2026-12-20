@@ -8,6 +8,14 @@
 - coordinator が隔離 Rex 1.0.1 / rev 31 の専用ソケットで `server.version/status`、`new` の完全 ID、`process.child/foreground` と `last_exit=null`、素の Bash で `program_status.records=[]`、`send` / `send-key` / `capture` を実測した。素の Bash では `REX_BLOCK` があり `REX_SERVER` は空だった。このため Unix ソケットの明示と呼び出し元 block の所属照合を実装した。
 - worker の実機実行はツール単位のサンドボックス外許可が下りず、実行していない（通常 HOME の `pi --help` でも既存 trust ロックへの書き込みが拒否された）。実 pi の OSC レコードと前景の照合、ブラケットペーストと JSONL 受領、実 worker / supervisor、隔離 herdr からの往復は未検証。devbox、外部ホスト、既存設定・セッション・認証は対象外。以下は改めて承認された場合の再現手順。
 
+## 役割別モデルと agy の実測（2026-12-20）
+
+- 認証済み環境の `pi --list-models` で `claude-bridge/claude-opus-5-5` と `openai/gpt-6.3-astra` の登録を確認した。pi のモデル応答はこの調査では試していない。`agy models` と応答した対話画面で `gemini-4-neon-medium` を確認した。
+- agy 1.6.1 の対話を、既存の管理 block ではなく専用 Rex window と一時 cwd で観測した。起動 PID、child / 前景 PID、OSC 7501 のオーナー PID は一致。root の app は `antigravity`。workspace trust では `blocked`、個別承認後の無害な入力では `idle → working → done` を観測した。一般のツール許可・質問に対する `answer` は未検証。
+- 対話を閉じた後も SQLite の行に完全な入力文が残ったが、起動と保存先の対応、ユーザー入力と応答の区別は内部ログと未文書の DB/BLOB 型に依存した。画面エコー、OSC の `done`、ログの部分一致は着弾の証拠にしない。バージョンをまたぐ保存形式や障害時の可視性も未検証。
+- 同じ一時 cwd の別 window で `--sandbox --mode plan --disable-slash-commands --model gemini-4-neon-medium --print-timeout 30s --output-format stream-json -p <無害な固定応答の指示>` を一度実行した。承認スキップなし。JSON オブジェクト 6 件のうち 1 件に応答の目印を含み、agy と専用 block は終了 0。イベントの型、実行モデルの機械的証明、タイムアウト・確認要求時の挙動、通常の差分レビューは未検証。これを対話レシートの代替にせず、単発レビューは終了と出力を両方確認する。
+- `scripts/test-backend.sh` は Rex 起動引数でモデルの優先順位を確認し、herdr の `model-plan` はソケットに接続せず確認する。`scripts/test-review-agy.sh` はモックで限定された CLI 引数と失敗時の扱いを確かめる。本実装の起動経路を認証済み実機で再実行した結果ではない。`herdr agent start --help` では `pi` / `claude` / `codex` と `--` 以降の CLI 引数の指定を確認したが、新しい手順での herdr 起動は未検証。
+
 ## 実機手順（Mac、独立した一時環境）
 
 次の例は **承認後にのみ** 実行する。worktree のルートで始める。最初のシェルはプロセスの親として最後まで残す。`rex server stop` を既定サーバーには実行しない。
@@ -78,7 +86,7 @@ rex --autostart=false -S "$HERDR_TASKS_REX_ENDPOINT" block call -s "$TASK_SESSIO
 
 1. 元のシェルで `isolated "$herdr_bin" --session "ht-${tmp##*.}"` を起動する。herdr のテスト pane 内で `printf '%s\n' "$HOME" "$XDG_RUNTIME_DIR" "$HERDR_SOCKET_PATH"` を出し、一時 HOME・runtime と一意な検証セッションのソケットであることを確認する。隔離を確認できなければ一覧・起動・停止の操作をしない。`B` と `T` は上と同じ絶対パスをセット。Rex 稼働中に `"$B" claim "$T" --verified-stopped` が拒否されることだけを確認する（実運用で `--verified-stopped` は確認後のみ使う）。
 2. `isolated-console` から `"$B" stop "$T"`。専用 endpoint の `rex ls --json` で記録した ID が無いことを確認し、移動・detach した block やバックグラウンドプロセスが残っていないことを確認する。次に `"$B" retire "$T" --verified-stopped`。`$T/TASK.md` と `$T/worktrees/demo` を残す。
-3. 一時 herdr 内で `"$B" claim "$T" --verified-stopped`、`"$B" reserve-herdr "$T" coord-isolated "$T"`。`herdr workspace create --cwd <T の絶対パス> --label isolated-task --no-focus` の応答の workspace/pane ID で `"$B" record-herdr "$T" <workspace-id>` と `herdr agent start coord-isolated --kind pi --pane <pane-id> -- --model openai/gpt-6.2-sol`。`herdr agent get coord-isolated` と `herdr tab list --workspace <workspace-id>` で確認する。
+3. 一時 herdr 内で `"$B" claim "$T" --verified-stopped`、`"$B" reserve-herdr "$T" coord-isolated "$T"`。`herdr workspace create --cwd <T の絶対パス> --label isolated-task --no-focus` の応答の workspace/pane ID で `"$B" record-herdr "$T" <workspace-id>`。`"$B" model-plan "$T" coordinator` の値で `herdr agent start coord-isolated --kind <agent> --pane <pane-id> -- --model <model>`。`herdr agent get coord-isolated` と `herdr tab list --workspace <workspace-id>` で確認する。
 4. 同じ herdr 上で対象と cwd を再照合し `herdr workspace close <workspace-id>`。作った一時 workspace と付随プロセスの停止を確認して `"$B" retire "$T" --verified-stopped`。Rex console で `claim` → `start` を再実行し、古い ID ではなく別の session ID が生成されること、既存記録が残ることを確認する。
 5. レシート不明、通信不能、または server.instance_id 変化を起こした場合の再送・起動拒否は自動モックで検証する。実機でも確認する場合、専用サーバーを **元のシェルで控えた PID** に `kill -TERM "$rex_pid"; wait "$rex_pid"` して終了させ、同じソケットに別のサーバーを起動する。新サーバーで初期 console を作り直して、旧 active claim からの state/stop/start が拒否されることを見る。接続エラーを停止証明として retire しない。
 

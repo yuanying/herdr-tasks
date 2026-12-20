@@ -99,16 +99,15 @@ B="$HERDR_TASKS_DIR/scripts/backend.sh"  # 実行時は展開した絶対パス�
 
 ## 4. workspace / session を作って起動する
 
-Rex の場合は `"$B" start "$SUPERVISOR_DIR" supervisor`。herdr の場合は workspace 作成前に `"$B" reserve-herdr "$SUPERVISOR_DIR" supervisor "$SUPERVISOR_DIR"`。以下は herdr の例。
+Rex の場合は `"$B" start "$SUPERVISOR_DIR" supervisor`。herdr の場合は `"$B" model-plan "$SUPERVISOR_DIR" supervisor` で表示された `agent:` / `model:` を `KIND` / `MODEL` に使う。既定は pi / Opus（提案）で、[役割別の上書き](../../docs/backends.md#役割別の-agent-とモデル)が使える。新規 workspace の作成前に `"$B" reserve-herdr "$SUPERVISOR_DIR" supervisor "$SUPERVISOR_DIR"`。以下は herdr の例。
 
 ```bash
 herdr workspace create --cwd "$SUPERVISOR_DIR" --label herdr-supervisor --no-focus
-herdr agent start supervisor --kind "$KIND" --pane "$ROOT_PANE"
+herdr agent start supervisor --kind "$KIND" --pane "$ROOT_PANE" -- --model "$MODEL"
 ```
 
 `$ROOT_PANE` は `workspace create` の応答の `.result.root_pane.pane_id` から読む。推測しない。新規なら `"$B" record-herdr "$SUPERVISOR_DIR" "$WORKSPACE_ID"` で応答の workspace ID を記録する。
-`$KIND` は呼び出し元と同じ kind を既定とする。`herdr agent list` の中から `pane_id` が
-`$HERDR_PANE_ID` のエントリを探し、その `agent` を使う。ユーザーから指定があればそれを優先する。
+コマンドは引数を具体値に展開し、別々の単独コマンドとして実行する。
 
 ## 5. 手順書を渡す
 
