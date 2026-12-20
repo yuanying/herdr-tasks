@@ -16,7 +16,9 @@ command_name="$2"
 shift 2
 
 if [[ "$command_group $command_name" == "agent get" ]]; then
-  if [[ -f "$FAKE_STATE_DIR/prompted" ]]; then
+  if [[ "$SCENARIO" == 'stale-done' ]]; then
+    printf '%s\n' '{"result":{"agent":{"agent_session":{"value":"session-1"},"agent_status":"done","interactive_ready":true,"revision":1,"state_change_seq":4}}}'
+  elif [[ -f "$FAKE_STATE_DIR/prompted" ]]; then
     printf '%s\n' '{"result":{"agent":{"agent_session":{"value":"session-1"},"agent_status":"working","interactive_ready":true,"revision":2}}}'
   elif [[ "$SCENARIO" == "session" ]]; then
     printf '%s\n' '{"result":{"agent":{"agent_session":{"value":"session-1"},"agent_status":"idle","interactive_ready":true,"revision":1}}}'
@@ -61,5 +63,16 @@ set -e
 
 test "$trust_exit" -eq 2
 test ! -f "$trust_dir/prompted"
+
+# An unchanged completed turn never confirms a newly submitted prompt.
+mkdir "$test_dir/stale-done"
+printf '#!/bin/sh\nexit 0\n' >"$test_dir/bin/sleep"
+chmod +x "$test_dir/bin/sleep"
+if PATH="$test_dir/bin:$PATH" FAKE_STATE_DIR="$test_dir/stale-done" SCENARIO=stale-done \
+   "$script_dir/prompt-agent.sh" test-agent 'test prompt' >/dev/null 2>&1; then
+  echo 'stale done was accepted as delivery' >&2
+  exit 1
+fi
+test -f "$test_dir/stale-done/prompted"
 
 echo "prompt-agent tests passed"

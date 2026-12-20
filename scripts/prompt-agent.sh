@@ -15,6 +15,8 @@ agent_name="$1"
 prompt="$2"
 ready_without_session=false
 before_revision=0
+before_seq=0
+before_state=unknown
 
 for _ in $(seq 1 60); do
   if ! agent_json="$(herdr agent get "$agent_name" 2>/dev/null)"; then
@@ -28,6 +30,10 @@ for _ in $(seq 1 60); do
   interactive_ready="$(jq -r '.result.agent.interactive_ready // false' <<<"$agent_json")"
 
   if [[ -n "$agent_session" ]]; then
+    if [[ "$agent_state" != idle && "$agent_state" != done ]]; then
+      echo "agent $agent_name is not at rest ($agent_state); no prompt sent" >&2
+      exit 1
+    fi
     before_revision="$agent_revision"
     break
   fi
@@ -66,24 +72,39 @@ if [[ -z "${agent_session:-}" && "$ready_without_session" != "true" ]]; then
   exit 1
 fi
 
-herdr agent prompt "$agent_name" "$prompt" >/dev/null
+before_state="$agent_state"
+before_session="$agent_session"
+before_seq="$(jq -r '.result.agent.state_change_seq // 0' <<<"$agent_json")"
+before_pane="$(jq -r '.result.agent.pane_id // empty' <<<"$agent_json")"
+before_cwd="$(jq -r '.result.agent.cwd // empty' <<<"$agent_json")"
+
+if ! herdr agent prompt "$agent_name" "$prompt" >/dev/null; then
+  echo "prompt delivery to agent $agent_name is unknown; do not resend without inspection" >&2
+  exit 1
+fi
 
 for _ in $(seq 1 30); do
-  agent_json="$(herdr agent get "$agent_name")"
+  if ! agent_json="$(herdr agent get "$agent_name")"; then
+    echo "agent $agent_name became unreachable after sending; do not resend without inspection" >&2
+    exit 1
+  fi
   agent_session="$(jq -r '.result.agent.agent_session.value // empty' <<<"$agent_json")"
   agent_state="$(jq -r '.result.agent.agent_status // "unknown"' <<<"$agent_json")"
   agent_revision="$(jq -r '.result.agent.revision // 0' <<<"$agent_json")"
 
+  agent_seq="$(jq -r '.result.agent.state_change_seq // 0' <<<"$agent_json")"
+  if [[ "$(jq -r '.result.agent.pane_id // empty' <<<"$agent_json")" != "$before_pane" ||
+        "$(jq -r '.result.agent.cwd // empty' <<<"$agent_json")" != "$before_cwd" ||
+        ( -n "$before_session" && "$agent_session" != "$before_session" ) ]]; then
+    echo "agent $agent_name changed identity after sending; do not resend without inspection" >&2
+    exit 1
+  fi
   case "$agent_state" in
-    working|blocked|done)
-      if [[ -n "$agent_session" ]]; then
-        printf '%s\n' "$agent_json"
-        exit 0
-      fi
-      ;;
-    idle)
-      # A very short task can finish before the first poll observes `working`.
-      if [[ -n "$agent_session" && "$agent_revision" -gt "$before_revision" ]]; then
+    working|blocked|done|idle)
+      # A fast turn can finish before the first poll; the old done is not a new turn.
+      if [[ -n "$agent_session" ]] &&
+         [[ "$agent_seq" -gt "$before_seq" || "$agent_state" != "$before_state" ||
+            ( "$before_seq" == 0 && "$agent_seq" == 0 && "$agent_revision" -gt "$before_revision" ) ]]; then
         printf '%s\n' "$agent_json"
         exit 0
       fi

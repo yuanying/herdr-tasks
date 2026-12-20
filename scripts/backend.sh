@@ -1,0 +1,410 @@
+#!/usr/bin/env bash
+# Host-local runtime bindings; TASK.md, STATE.md and worktrees remain backend-independent.
+set -euo pipefail
+umask 077
+here="$(cd -P "$(dirname "$0")" && pwd)"
+# shellcheck source=lib/pi-dialog.sh
+source "$here/lib/pi-dialog.sh"
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+usage() {
+  fail 'usage: backend.sh detect | {claim|inspect|check|retire|record-herdr|reserve-herdr|release-herdr|start|spawn|session|state|wait|read|prompt|ack|answer|close-worker|stop} TASK_DIR [args]'
+}
+
+valid_id() {
+  [[ "$2" =~ ^$1:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]]
+}
+
+detect() {
+  if [[ ${HERDR_ENV:-} == 1 ]]; then
+    [[ -z ${REX_BLOCK:-} ]] || fail 'both herdr and Rex context present; use an unambiguous terminal'
+    echo herdr
+  elif valid_id block "${REX_BLOCK:-}"; then
+    echo rex
+  else
+    fail 'run inside herdr or Rex; a CLI on PATH is not a backend context'
+  fi
+}
+
+op="${1:-}"
+if [[ "$op" == detect && $# == 1 ]]; then detect; exit; fi
+[[ $# -ge 2 ]] || usage
+task="$(cd -P -- "$2" && pwd)" || fail 'task directory does not exist'
+shift 2
+state_dir="$task/.herdr-tasks-runtime"
+active="$state_dir/active"
+
+# mkdir is exclusive. A crash leaving the lock behind is NOT proof that retry is safe.
+lock() {
+  mkdir -p -- "$state_dir"
+  mkdir -- "$state_dir/lock" 2>/dev/null || fail "runtime locked: $state_dir/lock (inspect before clearing)"
+  trap 'rmdir -- "$state_dir/lock"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+
+load_run() {
+  [[ -f "$active" ]] || fail 'no active runtime claim'
+  run="$(<"$active")"
+  [[ "${run%/*}" == "$state_dir" && "${run##*/}" == run.* && -d "$run" ]] || fail 'invalid runtime claim'
+}
+
+rex() {
+  # Use only the same-host server used by the terminal, never a default or autostart.
+  command rex --autostart=false -S "$endpoint" "$@"
+}
+
+resolve_endpoint() {
+  local explicit="${HERDR_TASKS_REX_ENDPOINT:-}" inherited="${REX_SERVER:-}"
+  [[ "$explicit" != /* ]] || explicit="unix://$explicit"
+  [[ "$inherited" != /* ]] || inherited="unix://$inherited"
+  [[ -z "$explicit" || -z "$inherited" || "$explicit" == "$inherited" ]] ||
+    fail 'explicit Rex endpoint conflicts with REX_SERVER'
+  endpoint="${explicit:-$inherited}"
+  [[ "$endpoint" == unix:///* ]] ||
+    fail 'set HERDR_TASKS_REX_ENDPOINT to the host-local Rex Unix socket; no default server fallback'
+}
+
+verify_caller() {
+  local blocks
+  blocks="$(rex block ls -A -q --short=false)" || fail 'cannot verify this terminal on the Rex endpoint'
+  grep -Fxq -- "$REX_BLOCK" <<<"$blocks" || fail 'this terminal is not on the selected Rex endpoint'
+}
+
+instance() {
+  rex api call server.status | jq -er '.instance_id | strings | select(length > 0)'
+}
+
+require_run() {
+  load_run
+  [[ "$(<"$run/backend")" == "$backend" && "$(<"$run/host")" == "$(hostname)" ]] ||
+    fail 'another backend or host owns this runtime; verify it stopped before retiring'
+  if [[ "$backend" == rex ]]; then
+    resolve_endpoint
+    [[ "$(<"$run/endpoint")" == "$endpoint" ]] || fail 'Rex endpoint does not match the claim'
+    verify_instance
+    verify_caller
+  else
+    [[ ${HERDR_SOCKET_PATH:-} == "$(<"$run/endpoint")" ]] || fail 'herdr socket does not match the claim'
+  fi
+}
+
+verify_instance() {
+  local current
+  current="$(instance)" || fail 'Rex server unavailable or identity unknown'
+  [[ "$current" == "$(<"$run/instance")" && -f "$active" && "$(<"$active")" == "$run" ]] ||
+    fail 'Rex instance or runtime changed; perform stopped recovery, do not reuse IDs'
+}
+
+load_session() {
+  [[ -s "$run/session" ]] || fail 'Rex session unknown; inspect before any recovery'
+  session="$(<"$run/session")"
+  valid_id session "$session" || fail 'invalid Rex session ID'
+}
+
+session_present() {
+  rex ls --json | jq -er --arg id "$session" '
+    .sessions | if type != "array" or any(.[]; (.session_id | type) != "string") then error("unknown Rex session listing")
+    else any(.[]; .session_id == $id) end | tostring'
+}
+
+role_path() {
+  [[ "$1" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || fail 'invalid agent name'
+  role="$run/agents/$1"
+}
+
+reserve() {
+  role_path "$1"
+  mkdir -- "$role" || fail 'agent already reserved; inspect, never retry a start of uncertain outcome'
+  printf '%s\n' "$2" >"$role/cwd"
+}
+
+load_block() {
+  load_session
+  role_path "$1"
+  [[ -s "$role/block" ]] || fail 'agent block unknown; do not guess a block ID'
+  block="$(<"$role/block")"
+  valid_id block "$block" || fail 'invalid Rex block ID'
+}
+
+verify_block() {
+  local blocks
+  verify_instance
+  blocks="$(rex block ls -s "$session" -q --short=false)" || fail 'Rex block membership unknown'
+  grep -Fxq -- "$block" <<<"$blocks" || fail 'block not in the recorded session'
+}
+
+block_call() { rex block call -s "$session" -b "$block" "$@"; }
+
+# Root OSC status alone is not liveness: done/error may survive program exit.
+# Require the foreground PID to be our directly exec'ed pi in the expected cwd.
+status() {
+  local pid cwd process result
+  verify_block
+  if [[ ! -s "$role/launched/pid" ]]; then echo starting; return; fi
+  pid="$(<"$role/launched/pid")"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || fail 'invalid launch PID'
+  cwd="$(<"$role/cwd")"
+  process="$(block_call process)" || fail 'Rex process unavailable'
+  jq -e --arg pid "$pid" --arg cwd "$cwd" '
+    has("last_exit") and .last_exit == null and (.child.pid | tostring) == $pid
+    and (.foreground.pid | tostring) == $pid and .foreground.cwd == $cwd' <<<"$process" >/dev/null ||
+    fail 'cannot confirm the launched pi is the live foreground process in its original cwd'
+  result="$(block_call program_status)" || fail 'Rex program status unavailable'
+  jq -er --arg pid "$pid" '
+    .records | if type != "array" then error("unknown Rex program status") else . end
+    | [.[] | select((.id // "") == "" and .app == "pi" and (.owner.pid | tostring) == $pid)]
+    | if length == 0 then "starting" elif length != 1 then error("ambiguous pi status") else
+        .[0].state | select(. == "idle" or . == "working" or . == "blocked" or . == "done" or . == "error") end' <<<"$result"
+}
+
+start_rex() {
+  local name="$1" cwd="$2" pi created
+  pi="$(command -v pi)" || fail 'pi not found on PATH'
+  [[ "$pi" == /* ]] || fail 'pi must be an executable path on the Rex server'
+  reserve "$name" "$cwd"
+  mkdir -- "$role/sessions"
+  local command=(--env "HERDR_TASKS_REX_ENDPOINT=$endpoint" -- /bin/bash "$here/lib/rex-pi.sh" "$role" "$cwd" "$pi" --model openai/gpt-6.2-sol --session-dir "$role/sessions")
+  verify_instance
+  if [[ "$op" == start ]]; then
+    printf '%s\n' "$name" >"$run/root-request"
+    created="$(rex new --json "$name" --cwd "$cwd" --shell=none "${command[@]}")" ||
+      fail 'session creation unconfirmed; inspect the original server before recovery'
+    session="$(jq -er '.session_id' <<<"$created")"
+    block="$(jq -er '.initial_windows[0].block_ids | select(length == 1) | .[0]' <<<"$created")"
+  else
+    created="$(rex run --json -s "$session" --label "$name" --cwd "$cwd" --shell=none --focus=false "${command[@]}")" ||
+      fail 'worker creation unconfirmed; inspect the original session before recovery'
+    block="$(jq -er '.block_ids | select(length == 1) | .[0]' <<<"$created")"
+  fi
+  valid_id session "$session" && valid_id block "$block" || fail 'unknown Rex creation response; do not retry'
+  printf '%s\n' "$session" >"$run/session"
+  printf '%s\n' "$block" >"$role/block"
+  verify_block
+  jq -cn --arg session "$session" --arg block "$block" '{session_id:$session,block_id:$block}'
+}
+
+receipt() {
+  local f
+  for f in "$role"/sessions/*.jsonl; do
+    [[ -f "$f" ]] || continue
+    if jq -e --arg marker "$1" '
+      select(.type == "message" and .message.role == "user") | .message.content
+      | if type == "string" then . else .[] | select(.type == "text") | .text end
+      | select(endswith($marker))' "$f" >/dev/null 2>&1; then return 0; fi
+  done
+  return 1
+}
+
+confirm_prompt() {
+  local marker
+  marker="$(<"$role/pending")"
+  [[ "$marker" == 'herdr-tasks delivery: '* ]] && receipt "$marker" || return 1
+  rm -- "$role/pending"
+}
+
+# Offline inspection must also work when the old backend is unreachable.
+if [[ "$op" == inspect ]]; then
+  [[ $# == 0 ]] || usage
+  load_run
+  (
+    cd "$run"
+    for key in backend host endpoint instance session root-request; do
+      [[ ! -f "$key" ]] || printf '%s: %s\n' "$key" "$(<"$key")"
+    done
+    for agent in agents/*; do
+      [[ -d "$agent" ]] || continue
+      id=unrecorded
+      [[ ! -s "$agent/block" ]] || id="$(<"$agent/block")"
+      printf '  %s cwd=%s block=%s\n' "${agent##*/}" "$(<"$agent/cwd")" "$id"
+      [[ ! -f "$agent/pending" ]] || printf '    delivery pending: %s\n' "$(<"$agent/pending")"
+    done
+  )
+  exit
+fi
+backend="$(detect)"
+
+case "$op" in
+  claim)
+    [[ $# == 0 || ( $# == 1 && "$1" == --verified-stopped ) ]] || usage
+    lock
+    [[ ! -e "$active" ]] || fail 'runtime already claimed (including starts of unknown outcome)'
+    if [[ -e "$task/TASK.md" || -e "$task/STATE.md" || -d "$task/worktrees" || -e "$task/AGENTS.md" ]]; then
+      [[ ${1:-} == --verified-stopped ]] || fail 'existing records: operator must verify the old runtime stopped'
+    fi
+    if [[ "$backend" == rex ]]; then
+      resolve_endpoint
+      verify_caller
+      rex api call server.version | jq -e '.rex_version == "1.0.1" and .api_revision == 31' >/dev/null ||
+        fail 'Rex requires server 1.0.1 / API revision 31 until other versions are checked'
+      server="$(instance)" || fail 'cannot identify Rex server'
+      if [[ -f "$task/TASK.md" ]] && grep -Fq 'poteto-mode: 有効' "$task/TASK.md"; then
+        fail 'poteto-mode currently requires herdr'
+      fi
+    else
+      [[ ${HERDR_SOCKET_PATH:-} == /* ]] || fail 'herdr socket is not identified by this terminal'
+      endpoint="$HERDR_SOCKET_PATH"
+    fi
+    run="$(mktemp -d "$state_dir/run.XXXXXXXX")"
+    mkdir -- "$run/agents"
+    printf '%s\n' "$backend" >"$run/backend"
+    hostname >"$run/host"
+    printf '%s\n' "$endpoint" >"$run/endpoint"
+    if [[ "$backend" == rex ]]; then
+      printf '%s\n' "$server" >"$run/instance"
+    fi
+    printf '%s\n' "$run" >"$run/pointer"
+    mv -- "$run/pointer" "$active"
+    ;;
+  retire)
+    [[ $# == 1 && "$1" == --verified-stopped ]] || fail 'retire requires operator verification of the recorded runtime and all its processes'
+    lock
+    load_run
+    # Human attestation; no negative API result is converted to a stop certificate.
+    mv -- "$active" "$run/retired"
+    ;;
+  check)
+    [[ $# == 0 ]] || usage
+    require_run
+    echo "$backend"
+    ;;
+  record-herdr)
+    [[ $# == 1 && "$backend" == herdr && "$1" =~ ^w[a-zA-Z0-9]+$ ]] || usage
+    lock; require_run
+    [[ ! -e "$run/session" ]] || fail 'workspace already bound'
+    printf '%s\n' "$1" >"$run/session"
+    ;;
+  reserve-herdr)
+    [[ $# == 2 && "$backend" == herdr ]] || usage
+    lock; require_run
+    cwd="$(cd -P -- "$2" && pwd)" || fail 'invalid agent cwd'
+    reserve "$1" "$cwd"
+    ;;
+  release-herdr)
+    [[ $# == 2 && "$backend" == herdr && "$1" == work-* && "$2" == --verified-stopped ]] || usage
+    lock; require_run; role_path "$1"
+    [[ -d "$role" ]] || fail 'no worker reservation'
+    archive="$(mktemp -d "$run/released.XXXXXXXX")"
+    mv -- "$role" "$archive/"
+    ;;
+  start|spawn)
+    [[ "$backend" == rex ]] || fail 'use direct herdr commands for sandbox allowlisting'
+    lock; require_run
+    if [[ "$op" == start ]]; then
+      if [[ -f "$task/TASK.md" ]] && grep -Fq 'poteto-mode: 有効' "$task/TASK.md"; then fail 'poteto-mode currently requires herdr'; fi
+      [[ $# == 1 && ( "$1" == coord-* || "$1" == supervisor ) ]] || usage
+      [[ ! -e "$run/root-request" ]] || fail 'session start already reserved; do not retry'
+      start_rex "$1" "$task"
+    else
+      [[ $# == 2 && "$1" == work-* ]] || usage
+      load_session
+      [[ "$(session_present)" == true ]] || fail 'recorded Rex session not confirmed'
+      cwd="$(cd -P -- "$2" && pwd)" || fail 'invalid worker cwd'
+      [[ "$cwd" == "$task/worktrees/"* ]] || fail 'worker cwd must be in the task worktrees'
+      start_rex "$1" "$cwd"
+    fi
+    ;;
+  session)
+    [[ $# == 0 ]] || usage
+    require_run
+    [[ -s "$run/session" ]] || fail 'session not recorded'
+    if [[ "$backend" == rex ]]; then
+      load_session
+      [[ "$(session_present)" == true ]] || fail 'recorded Rex session not confirmed'
+    fi
+    printf '%s\n' "$(<"$run/session")"
+    ;;
+  state|wait|read)
+    [[ $# == 1 && "$backend" == rex ]] || usage
+    require_run; load_block "$1"
+    case "$op" in
+      state) status ;;
+      read) verify_block; rex capture -s "$session" -b "$block" --trim --unwrap | tail -n 120 ;;
+      wait)
+        while true; do
+          current="$(status)" || fail 'wait stopped: agent state unknown'
+          case "$current" in idle|done|blocked|error) echo "$current"; break ;; esac
+          sleep 1
+        done ;;
+    esac
+    ;;
+  prompt|ack)
+    [[ "$backend" == rex ]] || fail 'use scripts/prompt-agent.sh on herdr'
+    lock; require_run
+    if [[ "$op" == ack ]]; then
+      [[ $# == 1 ]] || usage
+      load_block "$1"
+      [[ -f "$role/pending" ]] && confirm_prompt || fail 'no confirmed pi receipt; do not resend'
+      exit
+    fi
+    [[ $# == 2 && -n "$2" ]] || usage
+    load_block "$1"
+    [[ "$block" != "$REX_BLOCK" ]] || fail 'do not send input to the calling agent'
+    [[ ! -e "$role/pending" ]] || fail 'prior delivery unconfirmed; inspect and use ack only with a pi receipt; do not resend'
+    jq -en --arg text "$2" '$text | explode | all(. == 10 or . == 9 or (. >= 32 and (. < 127 or . > 159)))' >/dev/null ||
+      fail 'prompt contains terminal control characters'
+    for _ in $(seq 1 30); do
+      current="$(status)" || fail 'agent readiness unknown; no input sent'
+      [[ "$current" != starting ]] && break
+      sleep 1
+    done
+    [[ "$current" == idle || "$current" == done ]] || fail 'pi not at rest; no input sent'
+    marker="herdr-tasks delivery: $(uuidgen)"
+    # One write: bracketed paste, then Return. Never split submission into two RPCs.
+    payload="$(jq -cn --arg block "$block" --arg data $'\e[200~'"$2"$'\n\n'"$marker"$'\e[201~\r' '{block_id:$block,args:{data:$data}}')"
+    printf '%s\n' "$marker" >"$role/pending"
+    verify_instance
+    rex api call -s "$session" com.superlogical.terminal.write "$payload" >/dev/null ||
+      fail 'Rex input outcome unknown; do not resend'
+    for _ in $(seq 1 30); do
+      if confirm_prompt; then echo 'pi receipt confirmed'; exit; fi
+      sleep 1
+    done
+    fail 'pi receipt not confirmed; inspect before recovery, do not resend'
+    ;;
+  answer)
+    # Answers the pi dialog the coordinator (or the user through it) has already read.
+    [[ $# == 3 && "$backend" == rex && -n "$2" && -n "$3" ]] || usage
+    lock; require_run; load_block "$1"
+    [[ "$block" != "$REX_BLOCK" ]] || fail 'do not answer the calling agent'
+    # Without a dialog, the keys would become a prompt in the pi editor.
+    [[ "$(status)" == blocked ]] || fail 'pi is not blocked on a dialog; no input sent'
+    screen() { rex capture -s "$session" -b "$block" --trim | tail -n 80; }
+    pos="$(screen | pi_dialog_choice "$2" "$3")" || fail 'dialog changed or choice not offered; no input sent'
+    read -r index count <<<"$pos"
+    # Move to the top first; the cursor position is unknown. One write keeps the keys together.
+    keys=''
+    for (( i = 0; i < count; i++ )); do keys+=k; done
+    for (( i = 0; i < index; i++ )); do keys+=j; done
+    payload="$(jq -cn --arg block "$block" --arg data "$keys"$'\r' '{block_id:$block,args:{data:$data}}')"
+    verify_instance
+    rex api call -s "$session" com.superlogical.terminal.write "$payload" >/dev/null ||
+      fail 'Rex input outcome unknown; inspect the dialog, do not answer again blindly'
+    for _ in $(seq 1 10); do
+      now="$(screen)" || fail 'cannot read the screen after answering; inspect before answering again'
+      if ! pi_dialog_choice "$2" "$3" <<<"$now" >/dev/null 2>&1; then echo 'dialog answered'; exit; fi
+      sleep 1
+    done
+    fail 'dialog still shown after answering; inspect before answering again'
+    ;;
+  close-worker)
+    [[ $# == 1 && "$backend" == rex && "$1" == work-* ]] || usage
+    lock; require_run; load_block "$1"; verify_block
+    [[ "$block" != "$REX_BLOCK" ]] || fail 'cannot close the calling block'
+    payload="$(jq -cn --arg id "$block" '{block_id:$id}')"
+    rex api call -s "$session" block.close "$payload" || fail 'worker close outcome unknown; inspect the old session'
+    ;;
+  stop)
+    [[ $# == 0 && "$backend" == rex ]] || usage
+    lock; require_run; load_session
+    [[ "$(session_present)" == true ]] || fail 'cannot confirm exact live session; do not interpret as stopped'
+    blocks="$(rex block ls -s "$session" -q --short=false)" || fail 'Rex block membership unknown'
+    if grep -Fxq -- "$REX_BLOCK" <<<"$blocks"; then fail 'stop requires a console outside the target session'; fi
+    verify_instance
+    rex kill "$session" || fail 'Rex stop outcome unknown; verify on the old host'
+    verify_instance
+    [[ "$(session_present)" == false ]] || fail 'Rex session removal unconfirmed'
+    echo 'Rex session removed; operator must still verify all old processes before retire'
+    ;;
+  *) usage ;;
+esac

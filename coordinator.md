@@ -22,11 +22,11 @@
 どちらかが読めなければその旨を報告し、従来モードに黙って切り替えない。行が無ければ従来どおり進める。
 
 ```bash
-test "${HERDR_ENV:-}" = 1
-printf '%s\n' "$HERDR_WORKSPACE_ID" "$HERDR_PANE_ID"
+B="<スキルへの絶対パス>/scripts/backend.sh"
+BACKEND="$(bash "$B" detect)"
 ```
 
-この `HERDR_WORKSPACE_ID` がタスク全体で共有する唯一の workspace である。
+[バックエンドの運用](docs/backends.md)に従う。管理下なら `bash "$B" check "$PWD"` と `bash "$B" session "$PWD"` で稼働枠を照合する。herdr では `HERDR_WORKSPACE_ID`、Rex では保存した session ID がタスク全体の唯一の実体である。過去の ID や別バックエンドの ID は使わない。
 
 **あなたの cwd はタスクディレクトリであり、対象リポジトリの作業ツリーではない**（→ ADR 0005）。
 そこに `AGENTS.md` が無ければ、この規約より前に作られたタスクディレクトリである。
@@ -77,6 +77,8 @@ git -C worktrees/<リポジトリ名> log --oneline -5
 | あり | あり | 無し | 同じ worktree に worker を立て直す。指示ファイルをそのまま再利用する |
 | あり | 無し | 無し | 未着手として扱い、手順 6 で作る |
 | 無し | あり | — | 記録前に停止した痕跡。中身を確認して STATE.md に取り込む |
+
+Rex の場合は `inspect` / `session` / `state` / `read`（[運用手順](docs/backends.md)）でタスクと各役の実体を照合する。停止・通信不能・起動失敗の区別がつかないときに「無し」と判定せず、自動起動しない。Rex の実体を失ったら、運用者が停止確認を行ってからタスク単位で再開する。
 
 **記録にない実体を勝手に消さない。** 自分が作ったと確認できないもの、中身の説明がつかないものは
 ユーザーに確認する。
@@ -281,15 +283,14 @@ worker には使わない。
 作る前に `STATE.md` の状態表へ行を追加する（手順 3 の write-ahead）。
 
 ```bash
-git -C "$REPO_PATH" fetch origin        # remote がある場合
+~/bin/herdr-task-worktree fetch --repo "$REPO_PATH"  # origin がある場合
 BASE_SHA="$(git -C "$REPO_PATH" rev-parse <デフォルトブランチの最新>)"
 WORKTREE_PATH="$TASK_DIR/worktrees/$REPO_NAME"
 mkdir -p "$TASK_DIR/worktrees"
-git -C "$REPO_PATH" worktree add -b "$BRANCH" "$WORKTREE_PATH" "$BASE_SHA"
-herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$WORKTREE_PATH" \
-  --label "$REPO_NAME" --no-focus
-herdr agent start "$WORKER_NAME" --kind "$KIND" --pane <tab create 応答の .result.root_pane.pane_id>
+~/bin/herdr-task-worktree --repo "$REPO_PATH" --path "$WORKTREE_PATH" --branch "$BRANCH" --base "$BASE_SHA"
 ```
+
+herdr なら、管理下のタスクではまず `bash "$B" reserve-herdr "$TASK_DIR" "$WORKER_NAME" "$WORKTREE_PATH"`。その後は従来の `herdr tab create --workspace <現在の workspace ID> --cwd <worktree> --label <repo> --no-focus` と、応答の pane ID を指定する `herdr agent start <worker 名> --kind pi --pane <pane ID> -- --model openai/gpt-6.2-sol` を使う。Rex なら `bash "$B" spawn "$TASK_DIR" "$WORKER_NAME" "$WORKTREE_PATH"` で window 作成と pi 起動をまとめて行い、応答の block ID を状態表に控える。
 
 - `BASE_SHA` は必ず `STATE.md` の状態表に記録する。「デフォルトブランチの最新」は時間で
   動くため、記録しないと後から同じ差分を再現できない。
@@ -329,6 +330,8 @@ worker への指示は **プロンプトに直接書かず**、先にファイ�
 待つことで並列化する。指示を読んで要約しただけで止まる agent があるため、確認を待たずに
 完了条件まで進めることも明示する。
 
+Rex なら `bash "$B" prompt "$TASK_DIR" "$WORKER_NAME" "<下と同じ指示文>"` を使う。レシート不明なら [運用手順](docs/backends.md) に従い、再送しない。
+
 **`herdr agent start` の直後に prompt を投げるとテキストが消えることがある。**
 送信前後の判定を共通化したスクリプトを使う。Codex の初回起動では、session ID が最初の入力後に
 生成される場合や、directory trust 確認で止まる場合もこのスクリプトが検出する。
@@ -347,7 +350,7 @@ worker が起動したのに一向に動き出さない場合、まず疑うの�
 
 ## 7. 監視とエスカレーション
 
-起動後は各 worker の状態を追う。
+起動後は各 worker の状態を追う。Rex は `bash "$B" state "$TASK_DIR" "$WORKER_NAME"` と `bash "$B" read "$TASK_DIR" "$WORKER_NAME"` を使う。着弾確定後の完了待ちは `bash "$B" wait "$TASK_DIR" "$WORKER_NAME"` をバックグラウンドに置く。通信不能は待ちの失敗として扱い、agent の停止と見なさない。以下の直接 CLI と `--until` は herdr の場合のみ。
 
 ```bash
 herdr agent list
@@ -385,7 +388,7 @@ herdr agent wait "$WORKER_NAME" --until idle --until done --until blocked
 手順 6 の「`--wait` は付けない」は、各 worker の完了を待たずに全 worker を起動して指示を
 送るためである。完了待ちはその後の監視である。
 
-**待ちから返ったら `herdr agent read "$WORKER_NAME"` で pane を読む。** 状態だけで完了と
+**待ちから返ったら `herdr agent read "$WORKER_NAME"` または Rex の `backend.sh read` で pane を読む。** 状態だけで完了と
 判断せず、完了報告、質問・承認待ち、指示を読んだだけで止まった場合を見分け、以下のとおり対処する。
 
 **worker 側にも報告を届ける規定がある**（→ `worker.md`「報告を届ける」）が、
@@ -397,8 +400,9 @@ worker が終わったのに coordinator が「作業中」のまま待ち続け
 ### 状態ごとの対処
 
 - 完了報告があれば手順 8 の検証へ進む。`idle` でも同じである。
-- 質問・承認待ちなら、判断できるものは追加指示を prompt で返す。範囲や前提に関わる指示は、
-  指示ファイルにも追記してから返す。
+- worker が本文で質問して止まっていたら、判断できるものは追加指示を prompt で返す。範囲や
+  前提に関わる指示は、指示ファイルにも追記してから返す。
+- 許可や確認のダイアログで止まっていたら、次の「worker のダイアログに答える」に従う。
 - 指示を読んだだけで止まっていたら、「確認を待たずに完了条件まで進めてください」と送り直す。
 - 担当を忘れていたり、別のことを始めていたりするなら、セッションを失った可能性がある。
   立て直す前に、指示ファイルのパスをもう一度 prompt で渡す。
@@ -409,7 +413,7 @@ worker が終わったのに coordinator が「作業中」のまま待ち続け
 - 自力での解消を **2 回** 試し、それでも進まないならユーザーにエスカレーションする。
   他リポジトリの作業は止めずに継続する。
 
-エスカレーションは通知と自分の pane への出力の両方で行う。
+エスカレーションは通知と自分の pane への出力の両方で行う。次の通知は herdr の場合。Rex では pane と状態行・要判断の記録に残し、通知の有無で判断待ちを省略しない。
 
 ```bash
 herdr notification show "<タスク名>: 判断が必要です" --body "<何に詰まっているか>" --sound request
@@ -424,6 +428,56 @@ herdr notification show "<タスク名>: 判断が必要です" --body "<何に�
 回答を得たら、決定とその理由を `PROGRESS.md`（必要なら `notes/`）に残し、
 `STATE.md` の「未解決の要判断」から消してから作業を再開する。要判断が残らなければ、
 状態行を `状態: 進行中` に戻す。
+
+### worker のダイアログに答える
+
+worker の pi が許可や確認のダイアログ（sandbox の外での実行、書き込みの許可、pi-automode の
+確認など）で止まったら、**答えるのは coordinator である。** ユーザーに判断を求めた場合も、
+ユーザーの回答を受けて coordinator が答える。ダイアログは待たせると閉じることがあり
+（sandbox は 10 分で拒否として閉じる）、誰も答えなければ worker は拒否されたものとして進む。
+
+1. **読む。** herdr は `herdr agent read "$WORKER_NAME" --source visible`、Rex は
+   `bash "$B" read "$TASK_DIR" "$WORKER_NAME"`。タイトル、コマンドやパス、理由、選択肢を確かめ、
+   worker の指示ファイルの担当範囲と照らす。
+2. **判断する。** 次の範囲なら coordinator が決める。
+   - 担当範囲の作業で、このタスクの worktree かタスクディレクトリの中で完結する操作
+     （テスト、ビルド、依存の取得、worktree への書き込みなど）を許可する。
+   - poteto-mode が有効なタスクでは、担当ブランチへの `git push` も許可する
+     （→ `harness/poteto-mode.md`）。
+   - 拒否する。拒否はいつでも coordinator が選んでよい。
+
+   許可は一時的なものに留める。書き込みの許可は「このセッション」までとし、プロジェクトや
+   グローバルの設定に残る許可は、ユーザーがそれを指示した場合だけ選ぶ。
+
+   次はユーザーに判断を求める。迷ったものも求める。
+   - 担当範囲やタスクの外への書き込み、外での実行
+   - `git push`（poteto-mode を除く）、公開、削除、マージ、認証情報に触れる操作など、
+     元に戻せない操作や外部に出る操作
+   - 内容を読んでも何をするのか判断できないもの
+3. **答える。** 読んだタイトルの 1 行目と、選ぶ選択肢の文字列をそのまま渡す。
+
+   ```bash
+   <スキルのパス>/scripts/answer-agent.sh "$WORKER_NAME" "<タイトルの 1 行目>" "<選択肢>"  # herdr
+   bash "$B" answer "$TASK_DIR" "$WORKER_NAME" "<タイトルの 1 行目>" "<選択肢>"             # Rex
+   ```
+
+   どちらも、画面の一番下にそのタイトルのダイアログがあり、選択肢が 1 つだけ一致するときだけ
+   キーを送り、ダイアログが閉じたことを確かめる。herdr のコマンドと同じく、展開済みの引数を
+   単独コマンドで渡す。失敗したら、何も送られていないか結果が分からない。画面を読み直し、
+   同じダイアログが残っているときだけ答え直す。
+4. **記録する。** `PROGRESS.md` に、日付、worker、ダイアログの内容、選んだもの、決めた人
+   （coordinator かユーザーか）と根拠を残す。
+5. 完了待ちを張り直す。
+
+ユーザーに判断を求めるときは、「監視とエスカレーション」のとおり要判断として記録し、通知する。
+どの worker のどのダイアログか（タイトル、コマンドやパス、理由）、選択肢、自分の推奨を伝える。
+回答を受けたら、**答える直前に画面を読み直す。** ダイアログが時間切れで閉じていたり、別の
+ダイアログに変わっていたりしたら答えない。worker に何が起きたかを確かめ、ユーザーが許可した
+操作なら、やり直すよう prompt で指示する。同じダイアログがまた出たら、回答に従って答える。
+
+herdr では pi-automode の確認ダイアログが `blocked` ではなく `working` と表示され、完了待ちが
+返らない。worker が `working` のまま進まないときは画面を読む。Rex ではどのダイアログも `blocked`
+になる。
 
 ### supervisor からの取り次ぎ
 
@@ -487,15 +541,17 @@ clean で、コミットが push され、PR が出ていることを確認す�
 supervisor からは「記録は未完なのに coordinator がいない」停止中のタスクに見える。
 
 ```bash
-herdr tab close <worker の tab_id>
-git -C "$REPO_PATH" worktree remove "$WORKTREE_PATH"
+herdr tab close <worker の tab_id>  # herdr の場合
+~/bin/herdr-task-worktree remove --path "$WORKTREE_PATH"
 ```
+
+Rex の場合は `bash "$B" close-worker "$TASK_DIR" "$WORKER_NAME"` で記録済み block を閉じる。いずれも実体の停止を確認してから worktree を外す。
 
 閉じた単位の行は `STATE.md` の状態表から落とす。`STATE.md` はいまの姿だけを映す。
 
 worker tab と worktree を順に片付け、最後に `herdr workspace close "$HERDR_WORKSPACE_ID"` で
 coordinator workspace を閉じる。ブランチとコミットは残す。
-タスクディレクトリも残す。
+タスクディレクトリも残す。Rex の root session は運用者が別の Rex terminal から [停止と再開](docs/backends.md#停止と再開) に従って閉じる。管理下の herdr も workspace 終了後の稼働枠の解放は運用者が行う。
 
 ### PROGRESS.md を刈る
 

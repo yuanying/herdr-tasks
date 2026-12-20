@@ -21,11 +21,7 @@ herdr-tasks のタスクが増えると、どれが走っていて、どれが�
 
 ## 前提条件
 
-```bash
-test "${HERDR_ENV:-}" = 1
-```
-
-これが失敗する場合は herdr の中にいない。その旨を伝えて中止する。
+次の節で解決した `HERDR_TASKS_DIR` から `bash "$HERDR_TASKS_DIR/scripts/backend.sh" detect` を実行する。判定できなければ中止する。Rex では [バックエンドの運用](../../docs/backends.md#supervisor) を参照し、herdr 操作を実行しない。
 
 ## herdr-tasks のパスを解決する
 
@@ -58,6 +54,8 @@ test -f "$HERDR_TASKS_DIR/supervisor.md"
 
 ## 1. 既に居ないか確かめる
 
+専用ディレクトリがある場合は稼働枠を `backend.sh inspect` で確認する。別 backend の稼働枠があれば新規起動せず、運用者に停止確認を求める。Rex の実体は `backend.sh check` / `state` で、Rex の枠が無い旧環境は運用者に確認する。不明なら新規起動しない。以下は herdr の場合。
+
 ```bash
 herdr workspace list
 herdr agent list
@@ -77,7 +75,11 @@ herdr agent list
 ```bash
 SUPERVISOR_DIR="$HOME/.local/state/herdr-supervisor"
 mkdir -p "$SUPERVISOR_DIR"
+B="$HERDR_TASKS_DIR/scripts/backend.sh"
+bash "$B" claim "$SUPERVISOR_DIR"
 ```
+
+既存の稼働枠を使って接続し直す場合は claim しない。枠のない既存環境や backend 切替時は [停止と再開](../../docs/backends.md#停止と再開) に従う。
 
 **タスクディレクトリの親（`~/.local/state/herdr-tasks/`）の中には作らない。** supervisor は
 そこを走査して一覧を作るため、中に置くと自分自身がタスクとして混ざる。
@@ -95,18 +97,22 @@ mkdir -p "$SUPERVISOR_DIR"
 タスクディレクトリの親が既定と違うなら、第 2 引数に絶対パスで渡す。
 何度実行してもよい。手で書かれた同名ファイルは上書きしない。
 
-## 4. workspace を作って起動する
+## 4. workspace / session を作って起動する
+
+Rex の場合は `bash "$B" start "$SUPERVISOR_DIR" supervisor`。herdr の場合は workspace 作成前に `bash "$B" reserve-herdr "$SUPERVISOR_DIR" supervisor "$SUPERVISOR_DIR"`。以下は herdr の例。
 
 ```bash
 herdr workspace create --cwd "$SUPERVISOR_DIR" --label herdr-supervisor --no-focus
 herdr agent start supervisor --kind "$KIND" --pane "$ROOT_PANE"
 ```
 
-`$ROOT_PANE` は `workspace create` の応答の `.result.root_pane.pane_id` から読む。推測しない。
+`$ROOT_PANE` は `workspace create` の応答の `.result.root_pane.pane_id` から読む。推測しない。新規なら `bash "$B" record-herdr "$SUPERVISOR_DIR" "$WORKSPACE_ID"` で応答の workspace ID を記録する。
 `$KIND` は呼び出し元と同じ kind を既定とする。`herdr agent list` の中から `pane_id` が
 `$HERDR_PANE_ID` のエントリを探し、その `agent` を使う。ユーザーから指定があればそれを優先する。
 
 ## 5. 手順書を渡す
+
+Rex は `bash "$B" prompt "$SUPERVISOR_DIR" supervisor "<下と同じ指示>"`。着弾不明なら再送しない。以下は herdr の例。
 
 ```bash
 "$HERDR_TASKS_DIR/scripts/prompt-agent.sh" supervisor \
