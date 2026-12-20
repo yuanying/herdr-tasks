@@ -7,8 +7,11 @@ here="$(cd -P "$(dirname "$0")" && pwd)"
 source "$here/lib/pi-dialog.sh"
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
+# shellcheck source=lib/models.sh
+source "$here/lib/models.sh"
+
 usage() {
-  fail 'usage: backend.sh detect | {claim|inspect|check|retire|record-herdr|reserve-herdr|release-herdr|start|spawn|session|state|wait|read|prompt|ack|answer|close-worker|stop} TASK_DIR [args]'
+  fail 'usage: backend.sh detect | {claim|inspect|check|retire|record-herdr|reserve-herdr|release-herdr|model-plan|start|spawn|session|state|wait|read|prompt|ack|answer|close-worker|stop} TASK_DIR [args]'
 }
 
 valid_id() {
@@ -159,12 +162,12 @@ status() {
 }
 
 start_rex() {
-  local name="$1" cwd="$2" pi created
+  local name="$1" cwd="$2" model="$3" pi created
   pi="$(command -v pi)" || fail 'pi not found on PATH'
   [[ "$pi" == /* ]] || fail 'pi must be an executable path on the Rex server'
   reserve "$name" "$cwd"
   mkdir -- "$role/sessions"
-  local command=(--env "HERDR_TASKS_REX_ENDPOINT=$endpoint" -- /bin/bash "$here/lib/rex-pi.sh" "$role" "$cwd" "$pi" --model openai/gpt-6.2-sol --session-dir "$role/sessions")
+  local command=(--env "HERDR_TASKS_REX_ENDPOINT=$endpoint" -- /bin/bash "$here/lib/rex-pi.sh" "$role" "$cwd" "$pi" --model "$model" --session-dir "$role/sessions")
   verify_instance
   if [[ "$op" == start ]]; then
     printf '%s\n' "$name" >"$run/root-request"
@@ -181,7 +184,8 @@ start_rex() {
   printf '%s\n' "$session" >"$run/session"
   printf '%s\n' "$block" >"$role/block"
   verify_block
-  jq -cn --arg session "$session" --arg block "$block" '{session_id:$session,block_id:$block}'
+  jq -cn --arg session "$session" --arg block "$block" --arg model "$model" \
+    '{session_id:$session,block_id:$block,agent:"pi",model:$model}'
 }
 
 receipt() {
@@ -287,22 +291,42 @@ case "$op" in
     archive="$(mktemp -d "$run/released.XXXXXXXX")"
     mv -- "$role" "$archive/"
     ;;
+  model-plan)
+    # Print the plan for a separate launch; no socket access or reservation.
+    [[ $# -ge 1 ]] || usage
+    resolve_model "$task" "$@"
+    if [[ "$selected_agent" != agy || "$1" != review-* ]]; then
+      check_interactive_model "$backend"
+    fi
+    printf 'agent: %s\nmodel: %s\n' "$selected_agent" "$selected_model"
+    ;;
   start|spawn)
-    [[ "$backend" == rex ]] || fail 'use direct herdr commands for sandbox allowlisting'
+    [[ "$backend" == rex ]] || fail 'use model-plan and direct herdr commands for sandbox allowlisting'
     lock; require_run
     if [[ "$op" == start ]]; then
       if [[ -f "$task/TASK.md" ]] && grep -Fq 'poteto-mode: 有効' "$task/TASK.md"; then fail 'poteto-mode currently requires herdr'; fi
-      [[ $# == 1 && ( "$1" == coord-* || "$1" == supervisor ) ]] || usage
+      [[ $# -ge 1 && ( "$1" == coord-* || "$1" == supervisor ) ]] || usage
       [[ ! -e "$run/root-request" ]] || fail 'session start already reserved; do not retry'
-      start_rex "$1" "$task"
+      name="$1" cwd="$task" launch_role=coordinator
+      if [[ "$name" == supervisor ]]; then launch_role=supervisor; fi
+      shift
     else
-      [[ $# == 2 && "$1" == work-* ]] || usage
+      [[ $# -ge 2 && "$1" == work-* ]] || usage
       load_session
       [[ "$(session_present)" == true ]] || fail 'recorded Rex session not confirmed'
       cwd="$(cd -P -- "$2" && pwd)" || fail 'invalid worker cwd'
       [[ "$cwd" == "$task/worktrees/"* ]] || fail 'worker cwd must be in the task worktrees'
-      start_rex "$1" "$cwd"
+      name="$1" launch_role=implement
+      shift 2
+      if [[ ${1:-} == --role ]]; then
+        [[ $# -ge 2 ]] || usage
+        case "$2" in implement|design|review-of-astra|review-of-opus) launch_role="$2" ;; *) usage ;; esac
+        shift 2
+      fi
     fi
+    resolve_model "$task" "$launch_role" "$@"
+    check_interactive_model "$backend"
+    start_rex "$name" "$cwd" "$selected_model"
     ;;
   session)
     [[ $# == 0 ]] || usage

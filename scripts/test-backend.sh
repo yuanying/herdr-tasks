@@ -5,7 +5,7 @@ backend="$(cd -P "$(dirname "$0")" && pwd)/backend.sh"
 d="$(mktemp -d)"
 d="$(cd -P "$d" && pwd)"
 trap 'rm -rf "$d"' EXIT
-export FIXTURE="$d" PATH="$d/bin:$PATH"
+export FIXTURE="$d" PATH="$d/bin:$PATH" HOME="$d/home"
 unset HERDR_ENV REX_SERVER REX_BLOCK HERDR_TASKS_REX_ENDPOINT
 mkdir -p "$d/bin" "$d/task" "$d/supervisor"
 export SESSION=session:00000000-0000-7000-8000-000000000001
@@ -58,6 +58,7 @@ case "$1 $2" in
     [[ "$3 $4" == "-s $SESSION" ]] || exit 92
     until [[ "$1" == -- ]]; do shift; done
     shift
+    printf '%s\n' "$@" >"$FIXTURE/worker-argv"
     # Capture the --session-dir argument supplied to pi by the launcher.
     dir="${*: -1}"
     printf '%s\n' "$dir" >"$FIXTURE/session-dir"
@@ -147,6 +148,36 @@ rm "$d/lost"
 reject bash "$backend" prompt "$d/task" work-test 'no automatic retry'
 [[ "$(grep -c '^' "$d/writes")" == 3 ]]
 
+# The implementation model in pi's launch argv comes from the most specific layer.
+# A role key outside the TASK.md execution environment must not override user settings.
+expect_model() {
+  local actual
+  actual="$(awk '$0 == "--model" {getline; print}' "$d/worker-argv")"
+  if [[ "$actual" != "$1" ]]; then
+    printf 'expected pi model %s, got %s\n' "$1" "$actual" >&2
+    exit 1
+  fi
+}
+expect_model openai/gpt-6.3-astra
+mkdir -p "$HOME/.config/herdr-tasks"
+printf 'model.implement: user-provider/user-model\n' >"$HOME/.config/herdr-tasks/models"
+printf '## 背景\n\n- model.implement: wrong/section\n' >"$d/task/TASK.md"
+bash "$backend" spawn "$d/task" work-user "$d/task/worktrees/worker"
+expect_model user-provider/user-model
+printf '\n## 実行環境\n\n- model.implement: task-provider/task-model\n' >>"$d/task/TASK.md"
+bash "$backend" spawn "$d/task" work-task "$d/task/worktrees/worker"
+expect_model task-provider/task-model
+bash "$backend" spawn "$d/task" work-explicit "$d/task/worktrees/worker" --model cli-provider/cli-model
+expect_model cli-provider/cli-model
+
+# An unsupported interactive role is rejected without consuming the worker name or launching pi.
+reject bash "$backend" spawn "$d/task" work-review "$d/task/worktrees/worker" --role review-of-opus
+grep -F 'review-agy.sh' "$d/rejected" >/dev/null
+expect_model cli-provider/cli-model
+printf '%s\n' '- agent.review-of-opus: agy' >>"$d/task/TASK.md"
+bash "$backend" spawn "$d/task" work-review "$d/task/worktrees/worker" --role review-of-opus --agent pi --model cli-provider/reviewer
+expect_model cli-provider/reviewer
+
 # A new Rex server instance cannot inherit the old runtime's authority.
 touch "$d/restarted"
 reject bash "$backend" state "$d/task" work-test
@@ -161,6 +192,11 @@ reject bash "$backend" claim "$d/task" --verified-stopped
 bash "$backend" retire "$d/task" --verified-stopped
 bash "$backend" claim "$d/task" --verified-stopped
 bash "$backend" check "$d/task"
+
+# herdr gets a model/kind plan without any socket request or launch wrapper.
+printf '%s\n' 'agent.design: claude' 'model.design: user-claude-model' >>"$HOME/.config/herdr-tasks/models"
+plan="$(bash "$backend" model-plan "$d/task" design --model explicit-claude-model)"
+test "$plan" = $'agent: claude\nmodel: explicit-claude-model'
 rm "$d/unreachable"
 
 # A lost launch reply leaves a reservation even when the server remains reachable.
@@ -180,7 +216,6 @@ export REX_SERVER="$NEW_SERVER" REX_BLOCK="$ROOT"
 bash "$backend" claim "$d/supervisor"
 bash "$backend" start "$d/supervisor" supervisor
 [[ "$(grep -c '^' "$d/new")" == 3 ]]
-grep -F -- '--model openai/gpt-6.2-sol' "$d/new" >/dev/null
 
 # Stop must not terminate the caller before it can verify that removal took place.
 reject bash "$backend" stop "$d/supervisor"
@@ -203,7 +238,8 @@ touch "$d/wrong-endpoint"
 reject bash "$backend" claim "$d/bare"
 rm "$d/wrong-endpoint"
 bash "$backend" claim "$d/bare"
-bash "$backend" start "$d/bare" coord-bare
-grep -F -- "--env HERDR_TASKS_REX_ENDPOINT=$NEW_SERVER" "$d/new" >/dev/null
+bash "$backend" start "$d/bare" coord-bare --model cli-provider/coordinator
+# A root override is applied while the resolved Rex endpoint is still passed to pi.
+grep -F -- "--env HERDR_TASKS_REX_ENDPOINT=$NEW_SERVER" "$d/new" | grep -F -- '--model cli-provider/coordinator' >/dev/null
 
 printf '%s\n' 'backend tests passed'

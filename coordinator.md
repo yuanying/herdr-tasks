@@ -104,7 +104,7 @@ worker を立て直す前に、**その worktree の現状を手順 8 の方法�
 （→ 「7. 監視とエスカレーション」）。それ以外は仮定を `PROGRESS.md` に日付つきで残して進む。
 その仮定が TASK.md に書かれた前提を置き換えるなら、「現在地」にも書く。
 
-「実行環境」に書かれたスキルのパス・agent kind・workspace ID は、worker の起動と立て直しに使う。
+「実行環境」に書かれたスキルのパス・backend の ID・役割別の上書き設定は、worker の起動と立て直しに使う。記録済みの coordinator の agent kind は worker の既定値ではない。
 記述が欠けている場合は、いま分かる値を自分で調べて TASK.md に補う。
 
 ## 3. 進捗表を作る
@@ -266,7 +266,15 @@ TASK.md に書き足す。それが並列化できる範囲を最大化する。
 
 ## 6. worker を起動する
 
-**worker は 1 PR の単位で立てる**（→ ADR 0004）。
+### 役割を選ぶ
+
+実装は `implement`、設計は `design`。レビューは成果物を作った実際のモデルに応じて `review-of-astra` / `review-of-opus` を選ぶ。作成モデルが不明、または Astra / Opus 以外なら、類推せずレビュー役とモデルを確認する。
+
+[役割別の agent とモデル](docs/backends.md#役割別の-agent-とモデル)で、1 回の明示引数 > `TASK.md` の実行環境 > `~/.config/herdr-tasks/models` > 既定値の順に解決する。`"$B" model-plan "$TASK_DIR" <役割>`（必要なら `--agent` / `--model`）で確認し、レビュー役が agy なら worktree を作る前に[単発レビュー](#agy-を単発で実行する場合)へ進む。poteto-mode の有効タスクの委譲先は、引き続き専用の[読み替え](harness/poteto-mode.md#モデルと-effort)を使う。
+
+### 対話 worker を起動する
+
+**worker は 1 PR の単位で立てる**（→ ADR 0004）。役割と意図的な起動時上書きは指示ファイルに、起動した kind / モデルは作業の記録に残す。再開時はその記録とタスクの方針を照合する。
 
 ```
 1 PR = 1 ブランチ = 1 worktree = 1 tab = 1 worker = 1 指示ファイル
@@ -290,12 +298,11 @@ mkdir -p "$TASK_DIR/worktrees"
 ~/bin/herdr-task-worktree --repo "$REPO_PATH" --path "$WORKTREE_PATH" --branch "$BRANCH" --base "$BASE_SHA"
 ```
 
-herdr なら、管理下のタスクではまず `"$B" reserve-herdr "$TASK_DIR" "$WORKER_NAME" "$WORKTREE_PATH"`。その後は従来の `herdr tab create --workspace <現在の workspace ID> --cwd <worktree> --label <repo> --no-focus` と、応答の pane ID を指定する `herdr agent start <worker 名> --kind pi --pane <pane ID> -- --model openai/gpt-6.2-sol` を使う。Rex なら `"$B" spawn "$TASK_DIR" "$WORKER_NAME" "$WORKTREE_PATH"` で window 作成と pi 起動をまとめて行い、応答の block ID を状態表に控える。
-
+- **Rex**: `"$B" spawn "$TASK_DIR" "$WORKER_NAME" "$WORKTREE_PATH" --role <役割>` で window 作成と pi 起動をまとめ、応答の block ID を状態表に控える。実装に限り `--role implement` は省略できる。1 回だけ変える場合は後ろに `--agent` / `--model` を付ける。
+- **herdr**: 管理下のタスクでは `"$B" reserve-herdr "$TASK_DIR" "$WORKER_NAME" "$WORKTREE_PATH"` で予約してから、`herdr tab create --workspace <現在の workspace ID> --cwd <worktree> --label <repo> --no-focus`。応答の pane ID と計画の値を使い、`herdr agent start <worker 名> --kind <agent> --pane <pane ID> -- --model <model>` を別の単独コマンドとして実行する。変数やコマンド置換でつなげない。
 - `BASE_SHA` は必ず `STATE.md` の状態表に記録する。「デフォルトブランチの最新」は時間で
   動くため、記録しないと後から同じ差分を再現できない。
 - ブランチ名・tab ラベル・agent 名の規則は `SKILL.md` の命名規則に従う。
-- `--kind` は TASK.md の「実行環境」に記録された kind を使う。TASK.md に指定があればそれに従う。
 - `tab_id` と `root_pane.pane_id` は `tab create` の応答 JSON から読む。推測しない。得た ID は
   すぐ `STATE.md` の該当行に埋める。
 - worker の worktree は `$TASK_DIR/worktrees/` の下に作る。タスクディレクトリの `AGENTS.md` /
@@ -305,6 +312,12 @@ herdr なら、管理下のタスクではまず `"$B" reserve-herdr "$TASK_DIR"
 - 再開時に worktree が既に存在する場合は、パス・branch・対象 repository が一致することを
   確認して再利用する。branch だけが既に存在する場合は、その履歴がタスクの意図と一致することを
   確認して `-b` なしで worktree に追加する。重複作成や既存 branch の上書きはしない。
+
+### agy を単発で実行する場合
+
+Opus の成果物に対する既定のレビューはこの経路を使う。これは PR 担当 worker の代わりではない。レビューだけなら、新しい worktree や管理 block の予約は不要。役割の決定と `model-plan` の確認は worktree の作成より先に行う。
+
+[agy の単発レビュー](docs/backends.md#agy-の単発レビュー)に従い、送信先・対象コミット・外部送信が許可されたレビュー資料と観点を確定する。送信する全文を読み返してから、`review-agy.sh` を coordinator が明示的に一度だけ実行する。サンドボックス外実行や送信可否に許可が必要なら先にユーザーに求める。終了コードと出力中の所見を両方読み、確認できた結果と判断をタスクに記録する。レビュー結果は提案として検証し、マージ承認にはしない。承認待ち・タイムアウト・結果不明なら未確認として報告し、`prompt` / `answer`・自動再試行・別 agent への自動切替は行わない。
 
 ### 指示ファイルを書いてから渡す
 
