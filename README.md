@@ -129,6 +129,8 @@ herdr agent attach supervisor
 | `skills/herdr-supervisor/SKILL.md` | supervisor を起動する別スキル。起動済みならその workspace を案内する |
 | `scripts/install-skill.sh` | `herdr-tasks` と `herdr-supervisor` の symlink を張る |
 | `scripts/prompt-agent.sh` | agent の入力待ちとプロンプト着弾を判定する |
+| `scripts/answer-agent.sh` | herdr の worker の pi ダイアログに、coordinator が決めた選択肢で答える |
+| `scripts/lib/pi-dialog.sh` | 画面の pi ダイアログから選択肢の位置を割り出す（herdr / Rex 共通） |
 | `scripts/write-task-agents.sh` | タスクディレクトリに `AGENTS.md` / `CLAUDE.md` を生成する |
 | `scripts/write-supervisor-agents.sh` | supervisor ディレクトリに `AGENTS.md` / `CLAUDE.md` を生成する |
 | `scripts/lib/agents-entry.sh` | 2 つの入口生成が共有する処理 |

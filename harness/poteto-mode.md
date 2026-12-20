@@ -14,6 +14,9 @@
   人の判断を待つのは Autonomy の「元に戻せない書き込み」か、プレイブックが人に判断を渡す箇所
   （Babysit の「human's call」、Autopilot の operator gate など）だけ。明示的なユーザー指示、
   サンドボックス、権限、リポジトリや forge の保護はこの読み替えで解除しない。
+- **worker のダイアログは coordinator が答える。** [coordinator.md「worker のダイアログに答える」](../coordinator.md#worker-のダイアログに答える)
+  に従う。この読み替えでは、担当ブランチへの `git push` の確認も coordinator が許可する。
+  ほかの線引きは同節のまま変えない。
 - **要判断の記録は herdr-tasks。** 人の判断を待つときは coordinator が `coordinator.md` の
   「監視とエスカレーション」に従い、`STATE.md` の該当行、1 行目の状態行と「未解決の要判断」を
   更新し、通知と pane で伝える。worker は先に coordinator に届ける。手順書の「自力での解消を

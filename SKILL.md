@@ -318,6 +318,7 @@ worker は coordinator と別プロセスなので、coordinator が落ちても
 - `supervisor.md` — supervisor が読む手順書（起動は `skills/herdr-supervisor/SKILL.md`）。
 - `scripts/install-skill.sh` — このスキルと `skills/*` を `~/.agents/skills` と `~/.claude/skills` に symlink する。
 - `scripts/prompt-agent.sh` — agent の入力待ち・trust 停止・プロンプト着弾を判定する。
+- `scripts/answer-agent.sh` — herdr の worker の pi ダイアログに、coordinator が決めた選択肢で答える（Rex は `backend.sh answer`）。
 - `scripts/write-task-agents.sh` — タスクディレクトリに `AGENTS.md` / `CLAUDE.md` を生成する。
 - `templates/task-agents.md` — 生成される `AGENTS.md` の元になる雛形。
 - `docs/adr/` — 設計判断の記録。

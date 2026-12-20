@@ -3,10 +3,12 @@
 set -euo pipefail
 umask 077
 here="$(cd -P "$(dirname "$0")" && pwd)"
+# shellcheck source=lib/pi-dialog.sh
+source "$here/lib/pi-dialog.sh"
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
-  fail 'usage: backend.sh detect | {claim|inspect|check|retire|record-herdr|reserve-herdr|release-herdr|start|spawn|session|state|wait|read|prompt|ack|close-worker|stop} TASK_DIR [args]'
+  fail 'usage: backend.sh detect | {claim|inspect|check|retire|record-herdr|reserve-herdr|release-herdr|start|spawn|session|state|wait|read|prompt|ack|answer|close-worker|stop} TASK_DIR [args]'
 }
 
 valid_id() {
@@ -359,6 +361,31 @@ case "$op" in
       sleep 1
     done
     fail 'pi receipt not confirmed; inspect before recovery, do not resend'
+    ;;
+  answer)
+    # Answers the pi dialog the coordinator (or the user through it) has already read.
+    [[ $# == 3 && "$backend" == rex && -n "$2" && -n "$3" ]] || usage
+    lock; require_run; load_block "$1"
+    [[ "$block" != "$REX_BLOCK" ]] || fail 'do not answer the calling agent'
+    # Without a dialog, the keys would become a prompt in the pi editor.
+    [[ "$(status)" == blocked ]] || fail 'pi is not blocked on a dialog; no input sent'
+    screen() { rex capture -s "$session" -b "$block" --trim | tail -n 80; }
+    pos="$(screen | pi_dialog_choice "$2" "$3")" || fail 'dialog changed or choice not offered; no input sent'
+    read -r index count <<<"$pos"
+    # Move to the top first; the cursor position is unknown. One write keeps the keys together.
+    keys=''
+    for (( i = 0; i < count; i++ )); do keys+=k; done
+    for (( i = 0; i < index; i++ )); do keys+=j; done
+    payload="$(jq -cn --arg block "$block" --arg data "$keys"$'\r' '{block_id:$block,args:{data:$data}}')"
+    verify_instance
+    rex api call -s "$session" com.superlogical.terminal.write "$payload" >/dev/null ||
+      fail 'Rex input outcome unknown; inspect the dialog, do not answer again blindly'
+    for _ in $(seq 1 10); do
+      now="$(screen)" || fail 'cannot read the screen after answering; inspect before answering again'
+      if ! pi_dialog_choice "$2" "$3" <<<"$now" >/dev/null 2>&1; then echo 'dialog answered'; exit; fi
+      sleep 1
+    done
+    fail 'dialog still shown after answering; inspect before answering again'
     ;;
   close-worker)
     [[ $# == 1 && "$backend" == rex && "$1" == work-* ]] || usage

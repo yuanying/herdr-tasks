@@ -26,6 +26,7 @@ case "$1 $2" in
       [[ "$4 $5" == "$SESSION com.superlogical.terminal.write" ]] || exit 92
       jq -e --arg block "$WORKER" '.block_id == $block' <<<"$6" >/dev/null
       jq -c '.args' <<<"$6" >>"$FIXTURE/writes"
+      rm -f "$FIXTURE/dialog"
       [[ ! -e "$FIXTURE/lost" ]] || exit 4
       dir="$(<"$FIXTURE/session-dir")"
       jq -c '{type:"message",message:{role:"user",content:[{type:"text",text:(.args.data[6:-7])}]}}' <<<"$6" >"$dir/new.jsonl"
@@ -72,12 +73,18 @@ case "$1 $2" in
     printf '%s\n' "$ROOT"
     [[ ! -e "$FIXTURE/moved" ]] && printf '%s\n' "$WORKER"
     exit 0 ;;
+  'capture -s')
+    [[ "$4 $5" == "-b $WORKER" ]] || exit 96
+    if [[ -e "$FIXTURE/dialog" ]]; then cat "$FIXTURE/dialog"; else echo ' > '; fi ;;
   'block call')
     [[ "$3 $4 $5 $6" == "-s $SESSION -b $WORKER" || "$3 $4 $5 $6" == "-s $SESSION -b $ROOT" ]] || exit 94
     case "$7" in
       process)
         jq -cn --arg cwd "$FIXTURE/task/worktrees/worker" '{child:{pid:42},foreground:{pid:42,cwd:$cwd},last_exit:null}' ;;
-      program_status) echo '{"records":[{"app":"pi","state":"idle","owner":{"pid":42}}]}' ;;
+      program_status)
+        state=idle
+        [[ -e "$FIXTURE/dialog" ]] && state=blocked
+        jq -cn --arg state "$state" '{records:[{app:"pi",state:$state,owner:{pid:42}}]}' ;;
       *) exit 95 ;;
     esac ;;
   *) echo "unexpected rex command: $*" >&2; exit 97 ;;
@@ -117,10 +124,20 @@ bash "$backend" prompt "$d/task" work-test $'first line\nsecond line'
 jq -e '.data | contains("first line\nsecond line")' "$d/writes" >/dev/null
 [[ "$(bash "$backend" state "$d/task" work-test)" == idle ]]
 
+# Dialog keys sent to a pi at rest would become a prompt, so an idle worker gets none.
+reject bash "$backend" answer "$d/task" work-test 'Auto mode permission ask' 'Yes'
+[[ "$(grep -c '^' "$d/writes")" == 1 ]]
+
+# A blocked worker gets the keys for the named choice and Enter in a single write.
+printf '%s\n' '──────' '' ' Auto mode permission ask' ' Rule: Bash(git push:*)' '' ' → Yes' '   No' '' \
+  ' ↑↓ navigate  enter select  esc cancel' '' '──────' >"$d/dialog"
+bash "$backend" answer "$d/task" work-test 'Auto mode permission ask' 'No'
+[[ "$(tail -n 1 "$d/writes")" == '{"data":"kkj\r"}' ]]
+
 # A block moved outside the recorded session is not a prompt destination.
 touch "$d/moved"
 reject bash "$backend" prompt "$d/task" work-test 'wrong session'
-[[ "$(grep -c '^' "$d/writes")" == 1 ]]
+[[ "$(grep -c '^' "$d/writes")" == 2 ]]
 rm "$d/moved"
 
 # A transport failure during input leaves it pending; another invocation must not submit again.
@@ -128,7 +145,7 @@ touch "$d/lost"
 reject bash "$backend" prompt "$d/task" work-test 'uncertain'
 rm "$d/lost"
 reject bash "$backend" prompt "$d/task" work-test 'no automatic retry'
-[[ "$(grep -c '^' "$d/writes")" == 2 ]]
+[[ "$(grep -c '^' "$d/writes")" == 3 ]]
 
 # A new Rex server instance cannot inherit the old runtime's authority.
 touch "$d/restarted"

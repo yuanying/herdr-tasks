@@ -37,7 +37,7 @@ bash "$B" wait "$TASK_DIR" "$WORKER_NAME"
 bash "$B" read "$TASK_DIR" "$WORKER_NAME"
 ```
 
-Rex の管理 block には手入力・別の agent 起動・他の session への移動を行わない。管理下の pi が入力できる状態であることを、block の所属・前景 PID・cwd・pi の OSC ステータスで確認する。`blocked` に通常のプロンプトは送らない。trust や許可ダイアログは、運用者が対象と理由を目視確認して処理する。
+Rex の管理 block には手入力・別の agent 起動・他の session への移動を行わない。管理下の pi が入力できる状態であることを、block の所属・前景 PID・cwd・pi の OSC ステータスで確認する。`blocked` に通常のプロンプトは送らない。worker の許可や確認のダイアログには、coordinator が `bash "$B" answer "$TASK_DIR" "$WORKER_NAME" "<タイトルの 1 行目>" "<選択肢>"` で答える（[coordinator.md「worker のダイアログに答える」](../coordinator.md#worker-のダイアログに答える)）。coordinator や supervisor 自身のダイアログと trust は、運用者が対象と理由を目視確認して処理する。
 
 着弾は Rex の書き込み成功や `working` だけではなく、pi の JSONL に該当する user メッセージが記録されたことで確かめる。着弾不明なら管理情報に保留が残り、次の送信も止める。後から JSONL へ記録された場合に限り `bash "$B" ack "$TASK_DIR" "$WORKER_NAME"` で保留を解ける。**同じ指示の再送を意味しない。** 記録が見つからなければ画面、agent と生成物を調べる。止めて復旧する場合も重複して同じ仕事を振らず、永続記録と Git を突き合わせて未完のものだけを指示する。
 
