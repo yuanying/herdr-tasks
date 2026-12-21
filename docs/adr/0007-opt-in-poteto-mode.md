@@ -25,7 +25,7 @@ herdr の独立した pane で pi を起動する運用にはそのまま使え�
 
 ### 本 ADR で決定しないこと
 
-- サブエージェントの起動方法、設定の書式、結果の受け渡し（委譲先は「poteto-mode を herdr で使う」）。
+- サブエージェントの起動方法、設定の書式、結果の受け渡し（委譲先は「poteto-mode を herdr / Rex で使う」）。
 - モデル選択とプレイブックの詳細（委譲先は poteto-mode 本体）。
 
 ## Consequences
@@ -44,4 +44,4 @@ poteto-mode の進め方を選んでも、標準タスクの承認や既存の�
 - [取り込み元 Poteto mode「Autonomy」「Subagents」](https://github.com/cursor/plugins/blob/b7b93c3/pstack/skills/poteto-mode/SKILL.md)（2026-11-27 確認）
 - [取り込み元 pstack in Claude Code](https://github.com/cursor/plugins/blob/b7b93c3/pstack/docs/harness/claude-code.md)（2026-11-27 確認）
 - [coordinator 手順書「監視とエスカレーション」「片付け」](../../coordinator.md)（2026-11-27 確認）
-- [poteto-mode を herdr で使う](../../harness/poteto-mode.md)（2026-11-27 確認）
+- [poteto-mode を herdr / Rex で使う](../../harness/poteto-mode.md)（2026-11-27 確認）
