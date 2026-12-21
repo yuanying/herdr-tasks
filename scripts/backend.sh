@@ -190,8 +190,9 @@ start_rex() {
   printf '%s\n' "$session" >"$run/session"
   printf '%s\n' "$block" >"$role/block"
   verify_block
-  jq -cn --arg session "$session" --arg block "$block" --arg model "$model" \
-    '{session_id:$session,block_id:$block,agent:"pi",model:$model}'
+  jq -cn --arg session "$session" --arg block "$block" --arg model "$model" --arg thinking "$thinking" \
+    '{session_id:$session,block_id:$block,agent:"pi",model:$model,
+      thinking:(if $thinking == "" then null else $thinking end)}'
 }
 
 receipt() {
@@ -334,7 +335,7 @@ case "$op" in
       fi
     fi
     # Thinking is a pi launch option, not a persistent role setting.
-    thinking=''
+    thinking='' explicit_agent='' explicit_model=''
     model_args=("$task" "$launch_role")
     while (( $# )); do
       [[ $# -ge 2 ]] || usage
@@ -345,10 +346,17 @@ case "$op" in
           *) fail 'invalid pi thinking level' ;;
         esac
       else
+        case "$1" in
+          --agent) explicit_agent="$2" ;;
+          --model) explicit_model="$2" ;;
+        esac
         model_args+=("$1" "$2")
       fi
       shift 2
     done
+    if panel_name "$name"; then
+      [[ "$explicit_agent" == pi && -n "$explicit_model" ]] || fail 'panel requires explicit --agent pi --model'
+    fi
     resolve_model "${model_args[@]}"
     check_interactive_model "$backend"
     start_rex "$name" "$cwd" "$selected_model"

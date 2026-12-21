@@ -100,10 +100,11 @@ PR 担当 worker と数える `worktrees/` には tab / block を立てない。
 
 - **herdr**: `herdr agent start` の `--` の後に `--model <provider>/<model>`、effort の指定があれば `--thinking <level>` を渡す。
 - **Rex**: `spawn` の cwd の後に `--agent pi --model <provider>/<model> --thinking <level>` を付ける。
+  補助席では `--agent pi` と `--model` のどちらを省いても起動を拒否する。
   `--role` を使うなら cwd の直後に置く。役割は省略時の agent・モデルを決めるだけで、上記の明示引数がタスク・利用者設定・既定値より優先する。
   `models.md` は自動では読まれない。effort は起動ごとの指定で、省略時は pi に任せる。coordinator の `start` は通常の役割別選択のまま。
 
-
+effort は `--thinking` で渡し、`--model` の `:level` 記法と併用しない。
 指定のレベルを選んだモデルが受け付けない場合は、pi で使える範囲に読み替える。対応が無ければ
 `--thinking` は省略し、その旨を報告する。モデルも代替した場合は明記し、指定席が動いたとは数えない。
 

@@ -35,7 +35,7 @@ B="<herdr-tasks スキルへの絶対パス>/scripts/backend.sh"  # 実行時は
 
 値は引用符や行末コメントを付けない単一の識別子とする。参照する階層に同じキーが複数ある、または空なら起動しない。役割の既定と異なる種類を選んだら、その種類用のモデルも引数か設定で指定する。pi には曖昧でない `provider/model` ID を推奨する。モデルの登録や認証は各 CLI の側で確認する。環境変数からのモデル上書きはない。既存の実行環境欄に残る agent kind は起動時の記録であって設定ではなく、稼働中の pi は起動モデルに関わらず従来どおり操作する。
 
-- **Rex**: `start TASK_DIR COORD_NAME [--agent KIND] [--model MODEL] [--thinking LEVEL]`。名前が `supervisor` なら `supervisor`、`coord-*` なら `coordinator` を使う。`spawn TASK_DIR NAME CWD [--role ROLE] [--agent KIND] [--model MODEL] [--thinking LEVEL]` の役割を省略すると `implement`。`--role` はほかのオプションより先に置く。成功応答には ID と起動引数の `agent` / `model` が含まれる（実行モデルの証明ではない）。
+- **Rex**: `start TASK_DIR COORD_NAME [--agent KIND] [--model MODEL] [--thinking LEVEL]`。名前が `supervisor` なら `supervisor`、`coord-*` なら `coordinator` を使う。`spawn TASK_DIR NAME CWD [--role ROLE] [--agent KIND] [--model MODEL] [--thinking LEVEL]` の役割を省略すると `implement`。`--role` はほかのオプションより先に置く。成功応答には ID と起動引数の `agent` / `model` / `thinking`（未指定なら `null`）が含まれる（実行モデルの証明ではない）。
 - **herdr**: まず `"$B" model-plan "$TASK_DIR" <役割> [--agent KIND] [--model MODEL]` を単独で実行し、対話の場合は表示された `agent:` と `model:` を次の**別の単独コマンド** `herdr agent start <名前> --kind <agent> --pane <pane ID> -- --model <model>` に展開して渡す。`model-plan` は設定を読むだけで、接続・予約・起動を行わない。対話のモデル指定は `pi`、`claude`、`codex` に対応する。`answer-agent.sh` は引き続き pi 専用。
 - `model-plan` は Rex でも起動前の確認に使える。レビュー役の計画が `agent: agy` なら単発レビューへ進む。対話起動に渡すとエラーになり、別の種類への置き換えや単発レビューの自動起動は行わない。
 
@@ -48,7 +48,7 @@ B="<herdr-tasks スキルへの絶対パス>/scripts/backend.sh"  # 実行時は
 - **herdr**: 新規 workspace の作成前に `"$B" reserve-herdr "$TASK_DIR" "$COORD_NAME" "$TASK_DIR"`。従来どおり workspace を作り、応答から取得した workspace ID を `"$B" record-herdr "$TASK_DIR" "$WORKSPACE_ID"` に渡す。その後、同じ応答の root pane に、`model-plan` で解決した agent とモデルを指定して開始する。名前だけで既存 workspace を使わない。
 - **Rex**: `"$B" start "$TASK_DIR" "$COORD_NAME"`。Rex の session / 先頭 window / block の作成と pi 起動は `rex new` の一操作で行う。root は task cwd（supervisor ならその専用ディレクトリ）、他の役は `spawn` で task session 内の新しい window に立てる。返る ID は `TASK.md` の実行環境にバックエンド名と併記できるが、**自動操作は稼働枠に保存した ID を使う**。起動結果が不明なら再度 `start` しない。
 
-Rex の `spawn` は `work-*` とタスクの `worktrees/` 配下の組を使う。例外は [poteto-mode の補助席](../harness/poteto-mode.md#rex)だけで、`panel-<slug>-<seat>` と `notes/poteto/<名前>` の組を使う。どちらも `close-worker TASK_DIR NAME` で呼び出し元以外の記録済み block を閉じる。名前の予約は消えない。`--thinking` は pi 起動時だけの指定（off / minimal / low / medium / high / xhigh / max）。役割の設定には保存せず、省略時は pi に任せる。
+Rex の `spawn` は `work-*` とタスクの `worktrees/` 配下の組を使う。例外は [poteto-mode の補助席](../harness/poteto-mode.md#rex)だけで、`panel-<slug>-<seat>` と `notes/poteto/<名前>` の組を使い、`--agent pi` と `--model` を必ず明示する。どちらも `close-worker TASK_DIR NAME` で呼び出し元以外の記録済み block を閉じる。名前の予約は消えない。`--thinking` は pi 起動時だけの指定（off / minimal / low / medium / high / xhigh / max）。役割の設定には保存せず、省略時は pi に任せる。
 
 Rex の起動・委譲の例（task の文書と worktree の作り方は従来どおり）:
 

@@ -256,49 +256,60 @@ dir="$t/notes/poteto/$seat"
 mkdir -p "$dir" "$t/worktrees/demo"
 printf '## 実行環境\n- poteto-mode: 有効\n' >"$t/TASK.md"
 bash "$backend" claim "$t" --verified-stopped
-bash "$backend" start "$t" coord-demo
+bash "$backend" start "$t" coord-demo |
+  jq -e 'has("thinking") and .thinking == null' >/dev/null
 printf '## 背景\n- poteto-mode: 有効\n' >"$t/TASK.md"
-reject bash "$backend" spawn "$t" "$seat" "$dir" --model demo/seat
+reject bash "$backend" spawn "$t" "$seat" "$dir" --agent pi --model demo/seat
+grep -Fq 'panel requires poteto-mode' "$d/rejected"
 printf '## 実行環境\n- poteto-mode: 有効\n' >"$t/TASK.md"
 
 # Neither kind of agent can use the other's cwd or another seat's directory.
 reject bash "$backend" spawn "$t" work-demo "$dir"
-reject bash "$backend" spawn "$t" "$seat" "$t/worktrees/demo" --model demo/seat
-reject bash "$backend" spawn "$t" panel-demo-2 "$dir" --model demo/seat
+reject bash "$backend" spawn "$t" "$seat" "$t/worktrees/demo" --agent pi --model demo/seat
+reject bash "$backend" spawn "$t" panel-demo-2 "$dir" --agent pi --model demo/seat
 ln -s "$t/worktrees/demo" "$t/notes/poteto/panel-demo-3"
-reject bash "$backend" spawn "$t" panel-demo-3 "$t/notes/poteto/panel-demo-3" --model demo/seat
+reject bash "$backend" spawn "$t" panel-demo-3 "$t/notes/poteto/panel-demo-3" --agent pi --model demo/seat
 
 # Invalid effort does not reserve the name; pi receives the explicit model and effort.
 reject bash "$backend" spawn "$t" work-demo "$t/worktrees/demo" --thinking typo
+grep -Fq 'invalid pi thinking level' "$d/rejected"
 bash "$backend" spawn "$t" work-demo "$t/worktrees/demo" --role design --agent pi --model demo/pr --thinking high
 expect_model demo/pr
 [[ "$(awk '$0 == "--thinking" {getline; print}' "$d/worker-argv")" == high ]]
-bash "$backend" spawn "$t" "$seat" "$dir" --agent pi --model demo/seat --thinking xhigh
+
+# A missing explicit model must not fall back to the role or consume the seat name.
+reject bash "$backend" spawn "$t" "$seat" "$dir" --agent pi
+grep -Fq 'panel requires explicit --agent pi --model' "$d/rejected"
+bash "$backend" spawn "$t" "$seat" "$dir" --agent pi --model demo/seat --thinking xhigh |
+  jq -e '.thinking == "xhigh"' >/dev/null
 expect_model demo/seat
 [[ "$(awk '$0 == "--thinking" {getline; print}' "$d/worker-argv")" == xhigh ]]
 
-# A blocked panel can be inspected and answered but must not receive a prompt.
+# A blocked agent can be inspected but must not receive a prompt.
 cp "$d/permission" "$d/dialog"
 [[ "$(bash "$backend" wait "$t" "$seat")" == blocked ]]
 bash "$backend" read "$t" "$seat" | grep -q 'Auto mode permission ask'
 reject bash "$backend" prompt "$t" "$seat" 'not yet'
-bash "$backend" answer "$t" "$seat" 'Auto mode permission ask' No
-[[ "$(bash "$backend" state "$t" "$seat")" == idle ]]
+grep -Fq 'pi not at rest' "$d/rejected"
+rm "$d/dialog"
 
 # A late JSONL receipt clears the panel's pending send without resubmitting it.
 touch "$d/lost"
 reject bash "$backend" prompt "$t" "$seat" 'first'
 rm "$d/lost"
 reject bash "$backend" ack "$t" "$seat"
+grep -Fq 'no confirmed pi receipt' "$d/rejected"
 tail -1 "$d/writes" | jq '{type:"message",message:{role:"user",content:.data[6:-7]}}' >"$(<"$d/session-dir")/late.jsonl"
 bash "$backend" ack "$t" "$seat"
 bash "$backend" prompt "$t" "$seat" 'next'
 
 # Only an outside caller may close this seat, and closing does not free its reservation.
 REX_BLOCK="$WORKER" reject bash "$backend" close-worker "$t" "$seat"
+grep -Fq 'cannot close the calling block' "$d/rejected"
 [[ ! -e "$d/closed" ]]
 bash "$backend" close-worker "$t" "$seat"
 [[ -e "$d/closed" ]]
-reject bash "$backend" spawn "$t" "$seat" "$dir" --model demo/seat
+reject bash "$backend" spawn "$t" "$seat" "$dir" --agent pi --model demo/seat
+grep -Fq 'agent already reserved' "$d/rejected"
 
 printf '%s\n' 'backend tests passed'
