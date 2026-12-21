@@ -158,7 +158,7 @@ ghq list --full-path
 
 ### 4. coordinator workspace / session を作る
 
-Rex の場合、ここから手順 6 までは `"$B" start "$TASK_DIR" "$COORD_NAME"` の一操作で行う。1 回だけ上書きする場合は `--agent` / `--model` を付ける。`TASK.md` の実行環境に Rex と応答の session / block ID、agent とモデルを記録し、手順 7 に進む。Rex 上の poteto-mode は実行しない。
+Rex の場合、ここから手順 6 までは `"$B" start "$TASK_DIR" "$COORD_NAME"` の一操作で行う。1 回だけ上書きする場合は `--agent` / `--model` を付ける。`TASK.md` の実行環境に Rex と応答の session / block ID、agent とモデルを記録し、手順 7 に進む。poteto-mode 有効時もこの手順で起動し、委譲は [Rex の読み替え](harness/poteto-mode.md#rex)に従う。
 
 herdr の場合は、workspace 作成前に手順 5 の `model-plan` で対応する組み合わせを確認し、`"$B" reserve-herdr "$TASK_DIR" "$COORD_NAME" "$TASK_DIR"`。
 
@@ -313,7 +313,7 @@ worker は coordinator と別プロセスなので、coordinator が落ちても
 - `SKILL.md` — このファイル。呼び出し元の手順と全体像。
 - `coordinator.md` — coordinator が読む手順書。
 - `worker.md` — worker が読む手順書。
-- `harness/poteto-mode.md` — poteto-mode を有効にした場合の連携規則と、herdr でのサブエージェント操作の対応。
+- `harness/poteto-mode.md` — poteto-mode を有効にした場合の連携規則と、herdr / Rex でのサブエージェント操作の対応。
 - `supervisor.md` — supervisor が読む手順書（起動は `skills/herdr-supervisor/SKILL.md`）。
 - `scripts/install-skill.sh` — このスキルと `skills/*` を `~/.agents/skills` と `~/.claude/skills` に symlink する。
 - `scripts/prompt-agent.sh` — agent の入力待ち・trust 停止・プロンプト着弾を判定する。

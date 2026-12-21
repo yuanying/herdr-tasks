@@ -8,6 +8,10 @@
 - coordinator が隔離 Rex 1.0.1 / rev 31 の専用ソケットで `server.version/status`、`new` の完全 ID、`process.child/foreground` と `last_exit=null`、素の Bash で `program_status.records=[]`、`send` / `send-key` / `capture` を実測した。素の Bash では `REX_BLOCK` があり `REX_SERVER` は空だった。このため Unix ソケットの明示と呼び出し元 block の所属照合を実装した。
 - worker の実機実行はツール単位のサンドボックス外許可が下りず、実行していない（通常 HOME の `pi --help` でも既存 trust ロックへの書き込みが拒否された）。実 pi の OSC レコードと前景の照合、ブラケットペーストと JSONL 受領、実 worker / supervisor、隔離 herdr からの往復は未検証。devbox、外部ホスト、既存設定・セッション・認証は対象外。以下は改めて承認された場合の再現手順。
 
+## Rex での poteto-mode の実測（2026-12-21）
+
+下記の隔離手順に沿い、Linux の一時 HOME・専用ソケット・認証なしで実行した。実行環境に `- poteto-mode: 有効` のある一時タスクを `claim --verified-stopped` → `start`。同じ session に `work-demo` と `panel-demo-1` を別 block で起動し、両方の `state` が `idle`。補助席の `read` で専用 cwd と指定した `gpt-6.3-astra • medium` を確認した。補助席への `prompt` は API キーなしで受領証を確認できず、`wait` は `idle`。成功扱いも再送もせず、`close-worker` と外部 console からの `stop` に成功した。受領成功・遅延受領の `ack`・ダイアログへの `answer` はモックで検証した。
+
 ## 役割別モデルと agy の実測（2026-12-20）
 
 - 認証済み環境の `pi --list-models` で `claude-bridge/claude-opus-5-5` と `openai/gpt-6.3-astra` の登録を確認した。pi のモデル応答はこの調査では試していない。`agy models` と応答した対話画面で `gemini-4-neon-medium` を確認した。

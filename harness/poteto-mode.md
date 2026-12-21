@@ -1,7 +1,7 @@
-# poteto-mode を herdr で使う
+# poteto-mode を herdr / Rex で使う
 
 `<poteto-mode>` は poteto-mode 本体の絶対パス（インストール後は `~/.agents/skills/poteto-mode`）。
-本体の `SKILL.md` と選んだプレイブックを読み、この文書でサブエージェント操作を herdr に読み替える。
+本体の `SKILL.md` と選んだプレイブックを読み、この文書でサブエージェント操作をタスクのバックエンドに読み替える。
 `<herdr-tasks>` はこの文書を同梱するスキルの絶対パス。
 
 ## herdr-tasks のタスクで有効にしたとき
@@ -31,7 +31,7 @@
 - **タスクの記録は 3 ファイルのまま。** `TASK.md` に仕様、`STATE.md` に現在の作業単位と要判断、
   `PROGRESS.md` に日付つきの経緯を残す。一時的な席の記録と中間成果は `notes/poteto/` に置く。
   再開に必要な場合は `STATE.md` の「次にやること」からその回の記録を指す。
-  再開時は席の記録と実体を先に突き合わせる。記録された補助 agent の tab・worktree は、
+  再開時は席の記録と実体を先に突き合わせる。記録された補助 agent の tab・block・worktree は、
   `coordinator.md` の再開判定で未記録の PR 作業単位として取り込まない。席を重複して立てない。
 
 PR 担当 worker には `spawn` の kickoff 1 行目に続けて、`coordinator.md` の「プロンプトを送る」
@@ -41,6 +41,26 @@ PR 担当 worker には `spawn` の kickoff 1 行目に続けて、`coordinator.
 補助 agent に herdr-tasks の PR 担当 worker の責務を課さない。
 
 ## 5 つの操作
+
+### Rex
+
+[バックエンドの運用](../docs/backends.md)の稼働枠を使う。停止確認後の再開も通常の `claim` → `start` と同じ。
+以下は `<herdr-tasks>/scripts/backend.sh` の引数。実行時はパス・名前・メッセージを具体値に展開して単独で呼ぶ。
+herdr の tab / pane は Rex の window / block に読み替え、名前でなく稼働枠の ID を使う。
+
+| 操作 | Rex での扱い |
+| --- | --- |
+| **spawn** | PR 担当は `spawn TASK_DIR work-<slug> WORKTREE_PATH`、補助席は `spawn TASK_DIR panel-<slug>-<seat> SEAT_DIR`。どちらも下記のモデル引数を付ける。同じ task session 内に作られた block ID を控える。起動結果不明なら別名でも再試行せず、`inspect TASK_DIR` と実体を照合する。kickoff は herdr と同じく 1 行目を `Read <poteto-mode>/worker.md before anything else.`（絶対パス）とし、続けて役割、ゴール、指示・対象・結果ファイルの絶対パスを **send** で送る。 |
+| **send** | 変更は先に指示ファイルか brief に残し、`prompt TASK_DIR NAME MESSAGE`。所属・前景 PID・cwd・OSC が照合でき、`idle` / `done` の場合だけ送る。着弾は pi の JSONL 受領証で判定。不明なら保留し、再送しない。遅れて受領証が届いた場合のみ `ack TASK_DIR NAME` で保留を解く。 |
+| **wait** | 各席の着弾確認後に `wait TASK_DIR NAME` をバックグラウンドで実行。`state` / `read` にも同じ引数を渡せる。`blocked` には送らず、画面と許可範囲を確認して coordinator が `answer TASK_DIR NAME TITLE CHOICE` で対応する。`error` や停止を成功とせず、画面と成果物を確認する。 |
+| **close** | 回収後に `close-worker TASK_DIR NAME`。呼び出し元は閉じない。同じ稼働枠では閉じても予約名を再利用しない。停止確認後に、下の herdr と同じ手順で隔離した worktree を片付ける。 |
+| **isolate** | 下の herdr と同じく coordinator が `~/bin/herdr-task-worktree --repo REPO --path TASK_DIR/worktrees/BRANCH --branch BRANCH --base SHA` で隔離する。書き込む補助席も起動 cwd は変えず、専用 worktree の絶対パスを brief に記す。 |
+
+補助席は有効タスク限定。名前は `panel-demo-1` のように英小文字・数字の語をハイフンで結ぶ（接頭辞込みで最大 32 文字）。
+`SEAT_DIR` は **`$TASK_DIR/notes/poteto/<席の名前>` と実パスが一致するディレクトリ**を事前に作る。
+下記の席の記録・結果回収の規則は Rex にも適用する。
+
+### herdr
 
 | 操作 | herdr での扱い |
 | --- | --- |
@@ -60,15 +80,15 @@ worktree のパスと基点を作成前に `notes/` に残す。作成後に tab
 
 ### 結果と読み取り専用の席
 
-補助席の tab の cwd は `notes/` 内の席専用ディレクトリにする。supervisor が cwd から
-PR 担当 worker と数える `worktrees/` には tab を立てない。対象は絶対パスで伝え、書き込む席の
+補助席の tab / block の cwd は `notes/` 内の席専用ディレクトリにする。supervisor が cwd から
+PR 担当 worker と数える `worktrees/` には tab / block を立てない。対象は絶対パスで伝え、書き込む席の
 リポジトリ操作は指定された専用 worktree に限る。
 
 読み取り専用の席には専用 worktree は不要。複数席に渡す証拠は同じコミットを指定するか、
 未コミット差分を含めて先にスナップショットを保存し、そのパスを渡す。結果回収まで入力を固定する。
 読み取り専用の席はリポジトリを編集したり、
 生成物が対象に残るコマンドを実行したりしない。再現コマンドが対象を書き換えるなら読み取り専用ではなく
-`isolate` を使う。読み取り専用は brief による制約で、herdr がファイル権限を変更するわけではない。
+`isolate` を使う。読み取り専用は brief による制約で、バックエンドがファイル権限を変更するわけではない。
 
 座席ごとの結果ファイルを先に指定する（例: `$TASK_DIR/notes/poteto/<run-id>/<seat>.md`）。
 全席に同じ入力を渡す場合も、出力は共有しない。席は結果を指定ファイルに書き、最終応答で絶対パスを返す。
@@ -76,12 +96,20 @@ PR 担当 worker と数える `worktrees/` には tab を立てない。対象�
 
 ### モデルと effort
 
-本体の `models.md` で役割ごとのモデルと effort を決める。pi へは `herdr agent start` の
-`--` の後に `--model <provider>/<model>`、effort の指定があれば `--thinking <level>` を渡す。
+本体の `models.md` で委譲先ごとにモデルと effort を決める。PR 担当・補助席とも毎回明示する。
+
+- **herdr**: `herdr agent start` の `--` の後に `--model <provider>/<model>`、effort の指定があれば `--thinking <level>` を渡す。
+- **Rex**: `spawn` の cwd の後に `--agent pi --model <provider>/<model> --thinking <level>` を付ける。
+  `--role` を使うなら cwd の直後に置く。役割は省略時の agent・モデルを決めるだけで、上記の明示引数がタスク・利用者設定・既定値より優先する。
+  `models.md` は自動では読まれない。effort は起動ごとの指定で、省略時は pi に任せる。coordinator の `start` は通常の役割別選択のまま。
+
+
 指定のレベルを選んだモデルが受け付けない場合は、pi で使える範囲に読み替える。対応が無ければ
 `--thinking` は省略し、その旨を報告する。モデルも代替した場合は明記し、指定席が動いたとは数えない。
 
 ## `/skill:poteto-mode` を単独で使うとき
+
+Rex の読み替えは管理タスク専用。単独利用では所属と受領証を照合する稼働枠がないため使わない。
 
 herdr-tasks の管理外でも `HERDR_ENV=1` であれば、呼び出した pi が今の workspace 内で上の
 5 操作を使える。タスクの枠や `TASK.md` は作らず、呼び出したセッションが席の起動・待機・回収・

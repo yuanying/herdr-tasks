@@ -23,8 +23,10 @@ shift 3
 case "$1 $2" in
   'api call')
     if [[ "$3" == -s ]]; then
-      [[ "$4 $5" == "$SESSION com.superlogical.terminal.write" ]] || exit 92
+      [[ "$4" == "$SESSION" ]] || exit 92
       jq -e --arg block "$WORKER" '.block_id == $block' <<<"$6" >/dev/null
+      if [[ "$5" == block.close ]]; then touch "$FIXTURE/closed"; exit; fi
+      [[ "$5" == com.superlogical.terminal.write ]] || exit 92
       jq -c '.args' <<<"$6" >>"$FIXTURE/writes"
       rm -f "$FIXTURE/dialog"
       [[ ! -e "$FIXTURE/lost" ]] || exit 4
@@ -56,7 +58,10 @@ case "$1 $2" in
     jq -cn --arg id "$SESSION" --arg root "$ROOT" '{session_id:$id,initial_windows:[{block_ids:[$root]}]}' ;;
   'run --json')
     [[ "$3 $4" == "-s $SESSION" ]] || exit 92
-    until [[ "$1" == -- ]]; do shift; done
+    until [[ "$1" == -- ]]; do
+      if [[ "$1" == --cwd ]]; then printf '%s\n' "$2" >"$FIXTURE/cwd"; fi
+      shift
+    done
     shift
     printf '%s\n' "$@" >"$FIXTURE/worker-argv"
     # Capture the --session-dir argument supplied to pi by the launcher.
@@ -67,7 +72,7 @@ case "$1 $2" in
     jq -cn --arg worker "$WORKER" '{block_ids:[$worker]}' ;;
   'block ls')
     if [[ "$3" == -A ]]; then
-      [[ -e "$FIXTURE/wrong-endpoint" ]] || printf '%s\n' "$ROOT" "$CONSOLE"
+      [[ -e "$FIXTURE/wrong-endpoint" ]] || printf '%s\n' "$ROOT" "$CONSOLE" "$WORKER"
       exit 0
     fi
     [[ "$3 $4" == "-s $SESSION" ]] || exit 93
@@ -81,7 +86,7 @@ case "$1 $2" in
     [[ "$3 $4 $5 $6" == "-s $SESSION -b $WORKER" || "$3 $4 $5 $6" == "-s $SESSION -b $ROOT" ]] || exit 94
     case "$7" in
       process)
-        jq -cn --arg cwd "$FIXTURE/task/worktrees/worker" '{child:{pid:42},foreground:{pid:42,cwd:$cwd},last_exit:null}' ;;
+        jq -cn --arg cwd "$(<"$FIXTURE/cwd")" '{child:{pid:42},foreground:{pid:42,cwd:$cwd},last_exit:null}' ;;
       program_status)
         state=idle
         [[ -e "$FIXTURE/dialog" ]] && state=blocked
@@ -131,7 +136,8 @@ reject bash "$backend" answer "$d/task" work-test 'Auto mode permission ask' 'Ye
 
 # A blocked worker gets the keys for the named choice and Enter in a single write.
 printf '%s\n' '──────' '' ' Auto mode permission ask' ' Rule: Bash(git push:*)' '' ' → Yes' '   No' '' \
-  ' ↑↓ navigate  enter select  esc cancel' '' '──────' >"$d/dialog"
+  ' ↑↓ navigate  enter select  esc cancel' '' '──────' >"$d/permission"
+cp "$d/permission" "$d/dialog"
 bash "$backend" answer "$d/task" work-test 'Auto mode permission ask' 'No'
 [[ "$(tail -n 1 "$d/writes")" == '{"data":"kkj\r"}' ]]
 
@@ -241,5 +247,58 @@ bash "$backend" claim "$d/bare"
 bash "$backend" start "$d/bare" coord-bare --model cli-provider/coordinator
 # A root override is applied while the resolved Rex endpoint is still passed to pi.
 grep -F -- "--env HERDR_TASKS_REX_ENDPOINT=$NEW_SERVER" "$d/new" | grep -F -- '--model cli-provider/coordinator' >/dev/null
+
+# A stopped poteto task can resume on Rex, without enabling panels from prose alone.
+rm "$d/stopped"
+t="$d/poteto"
+seat=panel-demo-1
+dir="$t/notes/poteto/$seat"
+mkdir -p "$dir" "$t/worktrees/demo"
+printf '## 実行環境\n- poteto-mode: 有効\n' >"$t/TASK.md"
+bash "$backend" claim "$t" --verified-stopped
+bash "$backend" start "$t" coord-demo
+printf '## 背景\n- poteto-mode: 有効\n' >"$t/TASK.md"
+reject bash "$backend" spawn "$t" "$seat" "$dir" --model demo/seat
+printf '## 実行環境\n- poteto-mode: 有効\n' >"$t/TASK.md"
+
+# Neither kind of agent can use the other's cwd or another seat's directory.
+reject bash "$backend" spawn "$t" work-demo "$dir"
+reject bash "$backend" spawn "$t" "$seat" "$t/worktrees/demo" --model demo/seat
+reject bash "$backend" spawn "$t" panel-demo-2 "$dir" --model demo/seat
+ln -s "$t/worktrees/demo" "$t/notes/poteto/panel-demo-3"
+reject bash "$backend" spawn "$t" panel-demo-3 "$t/notes/poteto/panel-demo-3" --model demo/seat
+
+# Invalid effort does not reserve the name; pi receives the explicit model and effort.
+reject bash "$backend" spawn "$t" work-demo "$t/worktrees/demo" --thinking typo
+bash "$backend" spawn "$t" work-demo "$t/worktrees/demo" --role design --agent pi --model demo/pr --thinking high
+expect_model demo/pr
+[[ "$(awk '$0 == "--thinking" {getline; print}' "$d/worker-argv")" == high ]]
+bash "$backend" spawn "$t" "$seat" "$dir" --agent pi --model demo/seat --thinking xhigh
+expect_model demo/seat
+[[ "$(awk '$0 == "--thinking" {getline; print}' "$d/worker-argv")" == xhigh ]]
+
+# A blocked panel can be inspected and answered but must not receive a prompt.
+cp "$d/permission" "$d/dialog"
+[[ "$(bash "$backend" wait "$t" "$seat")" == blocked ]]
+bash "$backend" read "$t" "$seat" | grep -q 'Auto mode permission ask'
+reject bash "$backend" prompt "$t" "$seat" 'not yet'
+bash "$backend" answer "$t" "$seat" 'Auto mode permission ask' No
+[[ "$(bash "$backend" state "$t" "$seat")" == idle ]]
+
+# A late JSONL receipt clears the panel's pending send without resubmitting it.
+touch "$d/lost"
+reject bash "$backend" prompt "$t" "$seat" 'first'
+rm "$d/lost"
+reject bash "$backend" ack "$t" "$seat"
+tail -1 "$d/writes" | jq '{type:"message",message:{role:"user",content:.data[6:-7]}}' >"$(<"$d/session-dir")/late.jsonl"
+bash "$backend" ack "$t" "$seat"
+bash "$backend" prompt "$t" "$seat" 'next'
+
+# Only an outside caller may close this seat, and closing does not free its reservation.
+REX_BLOCK="$WORKER" reject bash "$backend" close-worker "$t" "$seat"
+[[ ! -e "$d/closed" ]]
+bash "$backend" close-worker "$t" "$seat"
+[[ -e "$d/closed" ]]
+reject bash "$backend" spawn "$t" "$seat" "$dir" --model demo/seat
 
 printf '%s\n' 'backend tests passed'

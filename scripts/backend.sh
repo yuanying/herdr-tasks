@@ -161,13 +161,19 @@ status() {
         .[0].state | select(. == "idle" or . == "working" or . == "blocked" or . == "done" or . == "error") end' <<<"$result"
 }
 
+panel_name() {
+  [[ "$1" =~ ^panel-[a-z0-9]+(-[a-z0-9]+)+$ ]]
+}
+
 start_rex() {
   local name="$1" cwd="$2" model="$3" pi created
   pi="$(command -v pi)" || fail 'pi not found on PATH'
   [[ "$pi" == /* ]] || fail 'pi must be an executable path on the Rex server'
   reserve "$name" "$cwd"
   mkdir -- "$role/sessions"
-  local command=(--env "HERDR_TASKS_REX_ENDPOINT=$endpoint" -- /bin/bash "$here/lib/rex-pi.sh" "$role" "$cwd" "$pi" --model "$model" --session-dir "$role/sessions")
+  local command=(--env "HERDR_TASKS_REX_ENDPOINT=$endpoint" -- /bin/bash "$here/lib/rex-pi.sh" "$role" "$cwd" "$pi" --model "$model")
+  if [[ -n "$thinking" ]]; then command+=(--thinking "$thinking"); fi
+  command+=(--session-dir "$role/sessions")
   verify_instance
   if [[ "$op" == start ]]; then
     printf '%s\n' "$name" >"$run/root-request"
@@ -242,9 +248,6 @@ case "$op" in
       rex api call server.version | jq -e '.rex_version == "1.0.1" and .api_revision == 31' >/dev/null ||
         fail 'Rex requires server 1.0.1 / API revision 31 until other versions are checked'
       server="$(instance)" || fail 'cannot identify Rex server'
-      if [[ -f "$task/TASK.md" ]] && grep -Fq 'poteto-mode: 有効' "$task/TASK.md"; then
-        fail 'poteto-mode currently requires herdr'
-      fi
     else
       [[ ${HERDR_SOCKET_PATH:-} == /* ]] || fail 'herdr socket is not identified by this terminal'
       endpoint="$HERDR_SOCKET_PATH"
@@ -304,18 +307,24 @@ case "$op" in
     [[ "$backend" == rex ]] || fail 'use model-plan and direct herdr commands for sandbox allowlisting'
     lock; require_run
     if [[ "$op" == start ]]; then
-      if [[ -f "$task/TASK.md" ]] && grep -Fq 'poteto-mode: 有効' "$task/TASK.md"; then fail 'poteto-mode currently requires herdr'; fi
       [[ $# -ge 1 && ( "$1" == coord-* || "$1" == supervisor ) ]] || usage
       [[ ! -e "$run/root-request" ]] || fail 'session start already reserved; do not retry'
       name="$1" cwd="$task" launch_role=coordinator
       if [[ "$name" == supervisor ]]; then launch_role=supervisor; fi
       shift
     else
-      [[ $# -ge 2 && "$1" == work-* ]] || usage
+      [[ $# -ge 2 ]] || usage
       load_session
       [[ "$(session_present)" == true ]] || fail 'recorded Rex session not confirmed'
       cwd="$(cd -P -- "$2" && pwd)" || fail 'invalid worker cwd'
-      [[ "$cwd" == "$task/worktrees/"* ]] || fail 'worker cwd must be in the task worktrees'
+      if [[ "$1" == work-* ]]; then
+        [[ "$cwd" == "$task/worktrees/"* ]] || fail 'worker cwd must be in the task worktrees'
+      elif panel_name "$1"; then
+        [[ "$(model_setting "$task/TASK.md" poteto-mode task)" == 有効 ]] || fail 'panel requires poteto-mode'
+        [[ "$cwd" == "$task/notes/poteto/$1" ]] || fail 'panel cwd must be its own notes/poteto directory'
+      else
+        usage
+      fi
       name="$1" launch_role=implement
       shift 2
       if [[ ${1:-} == --role ]]; then
@@ -324,7 +333,23 @@ case "$op" in
         shift 2
       fi
     fi
-    resolve_model "$task" "$launch_role" "$@"
+    # Thinking is a pi launch option, not a persistent role setting.
+    thinking=''
+    model_args=("$task" "$launch_role")
+    while (( $# )); do
+      [[ $# -ge 2 ]] || usage
+      if [[ "$1" == --thinking ]]; then
+        [[ -z "$thinking" ]] || fail 'duplicate --thinking'
+        case "$2" in
+          off|minimal|low|medium|high|xhigh|max) thinking="$2" ;;
+          *) fail 'invalid pi thinking level' ;;
+        esac
+      else
+        model_args+=("$1" "$2")
+      fi
+      shift 2
+    done
+    resolve_model "${model_args[@]}"
     check_interactive_model "$backend"
     start_rex "$name" "$cwd" "$selected_model"
     ;;
@@ -412,7 +437,8 @@ case "$op" in
     fail 'dialog still shown after answering; inspect before answering again'
     ;;
   close-worker)
-    [[ $# == 1 && "$backend" == rex && "$1" == work-* ]] || usage
+    [[ $# == 1 && "$backend" == rex ]] || usage
+    [[ "$1" == work-* ]] || panel_name "$1" || usage
     lock; require_run; load_block "$1"; verify_block
     [[ "$block" != "$REX_BLOCK" ]] || fail 'cannot close the calling block'
     payload="$(jq -cn --arg id "$block" '{block_id:$id}')"
