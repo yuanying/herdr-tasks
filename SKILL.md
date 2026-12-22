@@ -206,10 +206,11 @@ ghq list --full-path
 `AGENTS.md` / `CLAUDE.md` が新しいセッションの開始時に読み込まれ、役割と手順書のパスは
 そこにある（→ ADR 0005）。以下は、agent プロセスそのものが失われた場合の手順である。
 
-[停止と再開](docs/backends.md#停止と再開)に従う。復元された session なら運用者と
-`readopt TASK_DIR --check` の結果を確認し、条件が揃えば `readopt`、必要な役だけ `relaunch` する。
-実体を失った場合は運用者の停止確認後に新しい枠で手順 4 から再開し、旧 ID は使わない。
-再開した coordinator に手順書と TASK.md / STATE.md を読み、実体と突き合わせるよう伝える。
+[停止と再開](docs/backends.md#停止と再開)に従い、復元された root block のタスクディレクトリで
+運用者が `pi`（`--continue` も可）・`claude`・`codex`・`agy` のいずれかを起動し「Rex が再起動した」と伝える。
+会話だけを失った場合も coordinator は `STATE.md` と `inspect` / `state`、Git を照合し、未完かつ
+`stopped` の役だけ `relaunch` → `prompt` で指示ファイルと Git を確認して続けるよう伝える。
+ホスト・endpoint の変更、session・root block の喪失、ID が曖昧な場合だけ、運用者の停止確認後に新しい枠で手順 4 から再開する。
 
 ## ファイル
 

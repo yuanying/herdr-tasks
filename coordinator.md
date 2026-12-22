@@ -28,7 +28,7 @@ B="<スキルへの絶対パス>/scripts/backend.sh"  # 実行時は展開した
 
 [Rex の運用](docs/backends.md)に従い、`"$B" check "$PWD"` と `"$B" session "$PWD"` で稼働枠を照合する。保存した session ID だけを使う。
 
-Rex で `Rex instance or runtime changed` と断られたら、サーバー再起動の可能性がある。運用者と復元された root block・会話を照合し、[停止と再開](docs/backends.md#停止と再開)に従って自分の block から `"$B" readopt "$TASK_DIR"` を試す。自分が引き取られたら未完の役だけを `relaunch` し、記録の確認を促す。照合不能なら止まり、自動で `retire` / `claim` しない。
+Rex 再起動の連絡を受けたときも、会話だけを失ったときも手順 1 で照合する。記録した root block のタスクディレクトリで起動した pi / claude / codex / agy が coordinator である。照合不能なら止まり、自動で `retire` / `claim` しない。
 
 **あなたの cwd はタスクディレクトリであり、対象リポジトリの作業ツリーではない**（→ ADR 0005）。
 そこに `AGENTS.md` が無ければ、この規約より前に作られたタスクディレクトリである。
@@ -79,7 +79,7 @@ git -C worktrees/<ブランチ名> log --oneline -5
 | あり | 無し | 無し | 未着手として扱い、手順 6 で作る |
 | 無し | あり | — | 記録前に停止した痕跡。中身を確認して STATE.md に取り込む |
 
-`inspect` / `session` / `state` / `read`（[運用手順](docs/backends.md)）でタスクと各役の実体を照合する。停止・通信不能・起動失敗の区別がつかないときに「無し」と判定せず、自動起動しない。Rex の実体を失ったら、運用者が停止確認を行ってからタスク単位で再開する。
+`inspect` / `session` / `state` / `read`（[運用手順](docs/backends.md)）でタスクと各役の実体を照合する。停止・通信不能・起動失敗の区別がつかないときに「無し」と判定せず、自動起動しない。`STATE.md` と照合して未完かつ `stopped` の役だけ、手順 8 の方法で worktree と Git・PR を検証した後に [停止と再開](docs/backends.md#停止と再開) の `relaunch` → `prompt` で「指示ファイルと Git を確認して続けよ」と伝える。ホスト・endpoint の変更、session・root block の喪失、ID が曖昧な場合だけ運用者に稼働枠の作り直しを相談する。
 
 **記録にない実体を勝手に消さない。** 自分が作ったと確認できないもの、中身の説明がつかないものは
 ユーザーに確認する。

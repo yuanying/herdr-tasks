@@ -1,7 +1,7 @@
 # 0012. Rex が復元した端末を照合し、同じ稼働枠で役ごとの会話を続ける
 
 - Date: 2026-12-22
-- Status: Proposed
+- Status: Superseded by ADR-0014
 
 ## Context
 
@@ -32,6 +32,7 @@ Rex は停止時に session 内のプログラムを終了する。観測した�
 
 ## Related ADRs
 
+- Superseded by: [ADR-0014 Rex の稼働枠を端末と前景プロセスで照合する](0014-rex-foreground-identity.md)
 - Related: [ADR-0013 端末のバックエンドを Rex に限定する](0013-rex-only.md) — 同じ Rex 稼働枠の復元は維持する。
 - Related: [ADR-0008 停止したタスクを別のターミナルバックエンドで復旧する](0008-recover-tasks-between-terminal-backends.md) — 切替ではなく同じ稼働枠の復元だけを例外にする。
 - Related: [ADR-0011 Rex の poteto-mode 補助席をタスクの稼働枠で管理する](0011-manage-poteto-seats-in-rex.md) — 補助席にも同じ再起動と送信の境界を適用する。
