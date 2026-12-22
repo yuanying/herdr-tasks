@@ -7,6 +7,29 @@ from datetime import datetime
 from pathlib import Path
 
 
+def check_ancestors(proc, comm, ppid, blocks):
+    error = f"cannot read environ for process {proc.name} ({comm!r})"
+    # A container entrypoint and its services can have controlling terminals.
+    # Stop at init or the first ancestor whose block membership we can inspect.
+    for _ in range(64):
+        if ppid == 1:
+            return
+        parent = proc.parent / str(ppid)
+        try:
+            stat = (parent / "stat").read_bytes().rsplit(b")", 1)[1].split()
+            try:
+                env = (parent / "environ").read_bytes().split(b"\0")
+            except PermissionError:
+                ppid = int(stat[1])
+                continue
+        except (OSError, IndexError, ValueError):
+            sys.exit(f"{error}: cannot inspect ancestor {ppid}")
+        if not blocks.isdisjoint(env):
+            sys.exit(f"{error}: ancestor {ppid} in a recorded block")
+        return
+    sys.exit(f"{error}: ancestor depth limit exceeded")
+
+
 # pi replaces its argv with its title. Restored shells inherit the same block ID,
 # so the environment alone does not distinguish them from surviving processes.
 agents = Path(sys.argv[1])
@@ -54,11 +77,9 @@ for proc in Path("/proc").iterdir():
             # Non-dumpable processes may have root-owned proc files.
             status = (proc / "status").read_bytes().splitlines()
             uid = next(line.split()[1] for line in status if line.startswith(b"Uid:"))
-            # Rex blocks have a controlling pty (field 7, tty_nr). Detached
-            # services need not expose their environment for recovery.
-            if int(uid) == os.getuid() and int(fields[4]) != 0:
+            if int(uid) == os.getuid() and proc.name != "1":
                 comm = head.split(b"(", 1)[1]
-                sys.exit(f"cannot read environ for process {proc.name} ({comm!r})")
+                check_ancestors(proc, comm, int(fields[1]), blocks)
             continue
         if not blocks.isdisjoint(env):
             sys.exit(f"process {proc.name} in a recorded block predates Rex")
