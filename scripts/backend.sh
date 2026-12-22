@@ -9,9 +9,11 @@ source "$here/lib/pi-dialog.sh"
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 # shellcheck source=lib/models.sh
 source "$here/lib/models.sh"
+# shellcheck source=lib/rex-recovery.sh
+source "$here/lib/rex-recovery.sh"
 
 usage() {
-  fail 'usage: backend.sh detect | {claim|inspect|check|retire|record-herdr|reserve-herdr|release-herdr|model-plan|start|spawn|session|state|wait|read|prompt|ack|answer|close-worker|stop} TASK_DIR [args]'
+  fail 'usage: backend.sh detect | {claim|inspect|check|retire|record-herdr|reserve-herdr|release-herdr|model-plan|start|spawn|readopt|relaunch|session|state|wait|read|prompt|ack|answer|close-worker|stop} TASK_DIR [args]'
 }
 
 valid_id() {
@@ -78,6 +80,13 @@ instance() {
   rex api call server.status | jq -er '.instance_id | strings | select(length > 0)'
 }
 
+require_version() {
+  rex api call server.version | jq -e '
+    (.api_revision | type == "number" and . >= 31) and
+    (.rex_version | select(test("^[0-9]+[.][0-9]+[.][0-9]+$")) | split(".") | map(tonumber) >= [1,0,1])' >/dev/null ||
+    fail 'requires Rex >= 1.0.1 and API revision >= 31'
+}
+
 require_run() {
   load_run
   [[ "$(<"$run/backend")" == "$backend" && "$(<"$run/host")" == "$(hostname)" ]] ||
@@ -85,7 +94,7 @@ require_run() {
   if [[ "$backend" == rex ]]; then
     resolve_endpoint
     [[ "$(<"$run/endpoint")" == "$endpoint" ]] || fail 'Rex endpoint does not match the claim'
-    verify_instance
+    if [[ ${1:-} != changed-instance ]]; then verify_instance; fi
     verify_caller
   else
     [[ ${HERDR_SOCKET_PATH:-} == "$(<"$run/endpoint")" ]] || fail 'herdr socket does not match the claim'
@@ -108,6 +117,7 @@ load_session() {
 session_present() {
   rex ls --json | jq -er --arg id "$session" '
     .sessions | if type != "array" or any(.[]; (.session_id | type) != "string") then error("unknown Rex session listing")
+    elif ([.[] | select(.session_id == $id)] | length) > 1 then error("ambiguous Rex session ID")
     else any(.[]; .session_id == $id) end | tostring'
 }
 
@@ -134,23 +144,31 @@ verify_block() {
   local blocks
   verify_instance
   blocks="$(rex block ls -s "$session" -q --short=false)" || fail 'Rex block membership unknown'
-  grep -Fxq -- "$block" <<<"$blocks" || fail 'block not in the recorded session'
+  [[ $(grep -Fxc -- "$block" <<<"$blocks") == 1 ]] || fail 'block not unique in the recorded session'
 }
 
 block_call() { rex block call -s "$session" -b "$block" "$@"; }
 
+close_block() {
+  local payload
+  payload="$(jq -cn --arg id "$block" '{block_id:$id}')"
+  rex api call -s "$session" block.close "$payload" || fail 'worker close outcome unknown; inspect the old session'
+}
+
 # Root OSC status alone is not liveness: done/error may survive program exit.
-# Require the foreground PID to be our directly exec'ed pi in the expected cwd.
 status() {
-  local pid cwd process result
+  local pid child cwd process result
   verify_block
+  [[ ! -e "$role/awaiting-relaunch" ]] || fail 'restored shell awaiting relaunch; no pi running'
   if [[ ! -s "$role/launched/pid" ]]; then echo starting; return; fi
   pid="$(<"$role/launched/pid")"
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || fail 'invalid launch PID'
   cwd="$(<"$role/cwd")"
   process="$(block_call process)" || fail 'Rex process unavailable'
-  jq -e --arg pid "$pid" --arg cwd "$cwd" '
-    has("last_exit") and .last_exit == null and (.child.pid | tostring) == $pid
+  child="$pid"
+  if [[ -f "$role/launched/shell" ]]; then child="$(<"$role/launched/shell")"; fi
+  jq -e --arg child "$child" --arg pid "$pid" --arg cwd "$cwd" '
+    has("last_exit") and .last_exit == null and (.child.pid | tostring) == $child
     and (.foreground.pid | tostring) == $pid and .foreground.cwd == $cwd' <<<"$process" >/dev/null ||
     fail 'cannot confirm the launched pi is the live foreground process in its original cwd'
   result="$(block_call program_status)" || fail 'Rex program status unavailable'
@@ -169,11 +187,31 @@ start_rex() {
   local name="$1" cwd="$2" model="$3" pi created
   pi="$(command -v pi)" || fail 'pi not found on PATH'
   [[ "$pi" == /* ]] || fail 'pi must be an executable path on the Rex server'
-  reserve "$name" "$cwd"
-  mkdir -- "$role/sessions"
-  local command=(--env "HERDR_TASKS_REX_ENDPOINT=$endpoint" -- /bin/bash "$here/lib/rex-pi.sh" "$role" "$cwd" "$pi" --model "$model")
-  if [[ -n "$thinking" ]]; then command+=(--thinking "$thinking"); fi
-  command+=(--session-dir "$role/sessions")
+  if [[ "$op" == start ]]; then
+    role_path "$name"
+    configure_root
+  fi
+  if [[ "$op" != relaunch ]]; then
+    reserve "$name" "$cwd"
+    mkdir -- "$role/sessions"
+    if [[ "$op" == spawn ]]; then
+      # Persist launch overrides, not the resolved user/task defaults. Never source them.
+      printf '%s\n' "$launch_role" "$explicit_agent" "$explicit_model" "$thinking" >"$role/spawn-options"
+    fi
+  fi
+  local launcher=(/bin/bash "$here/lib/rex-pi.sh" "$role" "$cwd")
+  if [[ "$op" == relaunch && "$name" == "$root" ]]; then launcher+=(--restored-shell); fi
+  launcher+=("$pi" --model "$model")
+  if [[ -n "$thinking" ]]; then launcher+=(--thinking "$thinking"); fi
+  if [[ "$op" == relaunch ]]; then launcher+=(--continue); fi
+  if [[ "$op" == spawn || ( "$op" == relaunch && "$name" != "$root" ) ]]; then
+    launcher+=(--session-dir "$role/sessions")
+  else
+    # Root sessionDir is read before trust; ignore other project resources.
+    launcher+=(--no-approve)
+  fi
+  if [[ "$op" == relaunch ]]; then relaunch_rex; fi
+  local command=(--env "HERDR_TASKS_REX_ENDPOINT=$endpoint" -- "${launcher[@]}")
   verify_instance
   if [[ "$op" == start ]]; then
     printf '%s\n' "$name" >"$run/root-request"
@@ -187,7 +225,7 @@ start_rex() {
     block="$(jq -er '.block_ids | select(length == 1) | .[0]' <<<"$created")"
   fi
   valid_id session "$session" && valid_id block "$block" || fail 'unknown Rex creation response; do not retry'
-  printf '%s\n' "$session" >"$run/session"
+  if [[ "$op" == start ]]; then printf '%s\n' "$session" >"$run/session"; fi
   printf '%s\n' "$block" >"$role/block"
   verify_block
   jq -cn --arg session "$session" --arg block "$block" --arg model "$model" --arg thinking "$thinking" \
@@ -246,8 +284,7 @@ case "$op" in
     if [[ "$backend" == rex ]]; then
       resolve_endpoint
       verify_caller
-      rex api call server.version | jq -e '.rex_version == "1.0.1" and .api_revision == 31' >/dev/null ||
-        fail 'Rex requires server 1.0.1 / API revision 31 until other versions are checked'
+      require_version
       server="$(instance)" || fail 'cannot identify Rex server'
     else
       [[ ${HERDR_SOCKET_PATH:-} == /* ]] || fail 'herdr socket is not identified by this terminal'
@@ -304,20 +341,36 @@ case "$op" in
     fi
     printf 'agent: %s\nmodel: %s\n' "$selected_agent" "$selected_model"
     ;;
-  start|spawn)
+  readopt)
+    [[ "$backend" == rex && ( $# == 0 || ( $# == 1 && "$1" == --check ) ) ]] || usage
+    if [[ $# == 0 ]]; then
+      lock
+    else
+      [[ ! -e "$state_dir/lock" ]] || fail 'runtime locked; cannot check recovery'
+    fi
+    readopt "$@"
+    ;;
+  start|spawn|relaunch)
     [[ "$backend" == rex ]] || fail 'use model-plan and direct herdr commands for sandbox allowlisting'
     lock; require_run
-    if [[ "$op" == start ]]; then
+    saved_agent='' saved_model='' saved_thinking=''
+    if [[ "$op" == relaunch ]]; then
+      [[ $# -ge 1 ]] || usage
+      prepare_relaunch "$1"
+    fi
+    if [[ "$op" == start || ( "$op" == relaunch && "$1" == "$root" ) ]]; then
       [[ $# -ge 1 && ( "$1" == coord-* || "$1" == supervisor ) ]] || usage
-      [[ ! -e "$run/root-request" ]] || fail 'session start already reserved; do not retry'
+      [[ "$op" == relaunch || ! -e "$run/root-request" ]] || fail 'session start already reserved; do not retry'
       name="$1" cwd="$task" launch_role=coordinator
       if [[ "$name" == supervisor ]]; then launch_role=supervisor; fi
       shift
     else
-      [[ $# -ge 2 ]] || usage
-      load_session
+      if [[ "$op" == spawn ]]; then
+        [[ $# -ge 2 ]] || usage
+        load_session
+        cwd="$(cd -P -- "$2" && pwd)" || fail 'invalid worker cwd'
+      fi
       [[ "$(session_present)" == true ]] || fail 'recorded Rex session not confirmed'
-      cwd="$(cd -P -- "$2" && pwd)" || fail 'invalid worker cwd'
       if [[ "$1" == work-* ]]; then
         [[ "$cwd" == "$task/worktrees/"* ]] || fail 'worker cwd must be in the task worktrees'
       elif panel_name "$1"; then
@@ -327,24 +380,28 @@ case "$op" in
         usage
       fi
       name="$1" launch_role=implement
-      shift 2
+      shift
+      if [[ "$op" == spawn ]]; then
+        shift
+      elif [[ -f "$role/spawn-options" ]]; then
+        {
+          IFS= read -r launch_role && IFS= read -r saved_agent &&
+            IFS= read -r saved_model && IFS= read -r saved_thinking
+        } <"$role/spawn-options" || fail 'incomplete spawn options'
+      fi
       if [[ ${1:-} == --role ]]; then
         [[ $# -ge 2 ]] || usage
         case "$2" in implement|design|review-of-astra|review-of-opus) launch_role="$2" ;; *) usage ;; esac
         shift 2
       fi
     fi
-    # Thinking is a pi launch option, not a persistent role setting.
     thinking='' explicit_agent='' explicit_model=''
     model_args=("$task" "$launch_role")
     while (( $# )); do
-      [[ $# -ge 2 ]] || usage
+      [[ $# -ge 2 && -n "$2" ]] || usage
       if [[ "$1" == --thinking ]]; then
         [[ -z "$thinking" ]] || fail 'duplicate --thinking'
-        case "$2" in
-          off|minimal|low|medium|high|xhigh|max) thinking="$2" ;;
-          *) fail 'invalid pi thinking level' ;;
-        esac
+        thinking="$2"
       else
         case "$1" in
           --agent) explicit_agent="$2" ;;
@@ -354,6 +411,19 @@ case "$op" in
       fi
       shift 2
     done
+    thinking="${thinking:-$saved_thinking}"
+    case "$thinking" in
+      ''|off|minimal|low|medium|high|xhigh|max) ;;
+      *) fail 'invalid pi thinking level' ;;
+    esac
+    if [[ -z "$explicit_agent" && -n "$saved_agent" ]]; then
+      explicit_agent="$saved_agent"
+      model_args+=(--agent "$explicit_agent")
+    fi
+    if [[ -z "$explicit_model" && -n "$saved_model" ]]; then
+      explicit_model="$saved_model"
+      model_args+=(--model "$explicit_model")
+    fi
     if panel_name "$name"; then
       [[ "$explicit_agent" == pi && -n "$explicit_model" ]] || fail 'panel requires explicit --agent pi --model'
     fi
@@ -449,8 +519,7 @@ case "$op" in
     [[ "$1" == work-* ]] || panel_name "$1" || usage
     lock; require_run; load_block "$1"; verify_block
     [[ "$block" != "$REX_BLOCK" ]] || fail 'cannot close the calling block'
-    payload="$(jq -cn --arg id "$block" '{block_id:$id}')"
-    rex api call -s "$session" block.close "$payload" || fail 'worker close outcome unknown; inspect the old session'
+    close_block
     ;;
   stop)
     [[ $# == 0 && "$backend" == rex ]] || usage

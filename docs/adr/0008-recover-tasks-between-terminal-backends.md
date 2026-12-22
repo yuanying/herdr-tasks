@@ -32,6 +32,7 @@ Rex は CLI と server API で完全 ID を返し、所属・端末プロセス�
 
 ## Related ADRs
 
+- Related: [ADR-0012 Rex が復元した端末を照合し、同じ稼働枠で役ごとの会話を続ける](0012-readopt-restored-rex-sessions.md) — 同じ Rex 稼働枠の復元に限る例外を扱う。
 - Related: [ADR-0003 coordinator セッションの復旧](0003-coordinator-session-recovery.md) — 論理的な記録から再開する方針を継承する。
 - Related: [ADR-0006 全タスクを束ねる supervisor を置き、STATE.md に状態行を持たせる](0006-supervisor-across-tasks.md) — 状態行と派生一覧はそのままに、実体を照合する範囲を選択中のバックエンドに限る。
 

@@ -38,11 +38,11 @@ case "$1 $2" in
       server.status)
         if [[ -e "$FIXTURE/unreachable" ]]; then exit 4; fi
         if [[ -e "$FIXTURE/restarted" ]]; then
-          echo '{"instance_id":"second-server"}'
+          jq -cn --arg start "${STARTED_AT:-2000-01-01T00:00:00Z}" '{instance_id:"second-server",started_at:$start}'
         else
-          echo '{"instance_id":"first-server"}'
+          echo '{"instance_id":"first-server","started_at":"1999-01-01T00:00:00Z"}'
         fi ;;
-      server.version) echo '{"rex_version":"1.0.1","api_revision":31}' ;;
+      server.version) jq -cn --arg version "${VERSION:-1.0.1}" --argjson rev "${REV:-31}" '{rex_version:$version,api_revision:$rev}' ;;
       *) exit 91 ;;
     esac ;;
   'ls --json')
@@ -69,6 +69,7 @@ case "$1 $2" in
     printf '%s\n' "$dir" >"$FIXTURE/session-dir"
     mkdir "${dir%/*}/launched"
     echo 42 >"${dir%/*}/launched/pid"
+    if [[ -e "$FIXTURE/restarted" ]]; then WORKER="$REPLACEMENT"; fi
     jq -cn --arg worker "$WORKER" '{block_ids:[$worker]}' ;;
   'block ls')
     if [[ "$3" == -A ]]; then
@@ -77,13 +78,31 @@ case "$1 $2" in
     fi
     [[ "$3 $4" == "-s $SESSION" ]] || exit 93
     printf '%s\n' "$ROOT"
-    [[ ! -e "$FIXTURE/moved" ]] && printf '%s\n' "$WORKER"
+    [[ ! -e "$FIXTURE/moved" ]] && printf '%s\n' "$WORKER" "${REPLACEMENT:-}"
     exit 0 ;;
   'capture -s')
     [[ "$4 $5" == "-b $WORKER" ]] || exit 96
     if [[ -e "$FIXTURE/dialog" ]]; then cat "$FIXTURE/dialog"; else echo ' > '; fi ;;
   'block call')
-    [[ "$3 $4 $5 $6" == "-s $SESSION -b $WORKER" || "$3 $4 $5 $6" == "-s $SESSION -b $ROOT" ]] || exit 94
+    [[ "$3 $4 $5" == "-s $SESSION -b" && ( "$6" == "$WORKER" || "$6" == "$ROOT" || "$6" == "${REPLACEMENT:-}" ) ]] || exit 94
+    if [[ -e "$FIXTURE/restarted" && "$6" == "$ROOT" ]]; then
+      pid=${CALLER:-${SHELL_PID:-42}}
+      [[ ! -f "$FIXTURE/pi-pid" ]] || pid=$(<"$FIXTURE/pi-pid")
+      if [[ "$7" == process ]]; then
+        jq -cn --arg cwd "${ROOT_CWD:-$FIXTURE/recovery}" --argjson shell "${ROOT_SHELL:-${SHELL_PID:-42}}" --argjson pid "$pid" '{child:{pid:$shell},foreground:{pid:$pid,cwd:$cwd,argv0:"pi"},last_exit:null}'
+      elif [[ "$7" == program_resume_records ]]; then
+        if [[ -e "$FIXTURE/record" ]]; then jq -c '{records:[.]}' "$FIXTURE/record"; else echo '{"records":[]}'; fi
+      else
+        jq -cn --argjson pid "$pid" '{records:[{app:"pi",state:"idle",owner:{pid:$pid}}]}'
+      fi
+      exit
+    fi
+    if [[ -e "$FIXTURE/restarted" && "$6" == "$WORKER" && "$7" == process ]]; then
+      pid=$SHELL_PID
+      [[ ! -e "$FIXTURE/busy" ]] || pid=99
+      jq -cn --argjson shell "$SHELL_PID" --argjson pid "$pid" '{child:{pid:$shell},foreground:{pid:$pid},last_exit:null}'
+      exit
+    fi
     case "$7" in
       process)
         jq -cn --arg cwd "$(<"$FIXTURE/cwd")" '{child:{pid:42},foreground:{pid:42,cwd:$cwd},last_exit:null}' ;;
@@ -119,7 +138,15 @@ reject bash "$backend" start "$d/task" coord-test
 [[ ! -e "$d/new" ]]
 bash "$backend" retire "$d/task" --verified-stopped
 bash "$backend" claim "$d/task" --verified-stopped
+# Plain pi --continue and the root launcher must resolve the same isolated directory.
+mkdir "$d/task/.pi"
+printf '%s\n' '{"theme":"dark"}' >"$d/task/.pi/settings.json"
 bash "$backend" start "$d/task" coord-test
+root_dir=$(jq -er 'select(.theme == "dark") | .sessionDir' "$d/task/.pi/settings.json")
+[[ -d "$root_dir" && "$root_dir" == "$d/task/"*/agents/coord-test/sessions ]]
+if grep -Fq -- --session-dir "$d/new"; then exit 1; fi
+# Project trust must not block the first prompt to a newly launched root.
+grep -Fwq -- --no-approve "$d/new"
 [[ "$(grep -c '^' "$d/new")" == 1 ]]
 [[ "$(<"$d/task/TASK.md")" == 'existing task record' ]]
 
@@ -275,6 +302,7 @@ reject bash "$backend" spawn "$t" work-demo "$t/worktrees/demo" --thinking typo
 grep -Fq 'invalid pi thinking level' "$d/rejected"
 bash "$backend" spawn "$t" work-demo "$t/worktrees/demo" --role design --agent pi --model demo/pr --thinking high
 expect_model demo/pr
+if grep -Fxq -- --no-approve "$d/worker-argv"; then exit 1; fi
 [[ "$(awk '$0 == "--thinking" {getline; print}' "$d/worker-argv")" == high ]]
 
 # A missing explicit model must not fall back to the role or consume the seat name.
@@ -283,6 +311,7 @@ grep -Fq 'panel requires explicit --agent pi --model' "$d/rejected"
 bash "$backend" spawn "$t" "$seat" "$dir" --agent pi --model demo/seat --thinking xhigh |
   jq -e '.thinking == "xhigh"' >/dev/null
 expect_model demo/seat
+if grep -Fxq -- --no-approve "$d/worker-argv"; then exit 1; fi
 [[ "$(awk '$0 == "--thinking" {getline; print}' "$d/worker-argv")" == xhigh ]]
 
 # A blocked agent can be inspected but must not receive a prompt.
@@ -312,4 +341,159 @@ bash "$backend" close-worker "$t" "$seat"
 reject bash "$backend" spawn "$t" "$seat" "$dir" --agent pi --model demo/seat
 grep -Fq 'agent already reserved' "$d/rejected"
 
+# Never redirect an existing project to a different conversation directory.
+mkdir -p "$d/conflict/.pi"
+printf '%s\n' '{"sessionDir":"/other"}' >"$d/conflict/.pi/settings.json"
+bash "$backend" claim "$d/conflict"
+reject bash "$backend" start "$d/conflict" coord-conflict
+jq -e '.sessionDir == "/other"' "$d/conflict/.pi/settings.json" >/dev/null
+
+# A new claim can replace this task's retired root sessionDir.
+bash "$backend" retire "$d/bare" --verified-stopped
+bash "$backend" claim "$d/bare" --verified-stopped
+bash "$backend" start "$d/bare" coord-new
+new_run=$(<"$d/bare/.herdr-tasks-runtime/active")
+[[ $(jq -er .sessionDir "$d/bare/.pi/settings.json") == "$new_run/agents/coord-new/sessions" ]]
+
+if [[ $(uname -s) != Linux ]]; then
+  echo 'backend tests passed (Linux /proc recovery tests skipped)'
+  exit 0
+fi
+
+# A restart alone grants no authority: require a different instance, root and restored session.
+export REX_BLOCK="$ROOT"
+t="$d/recovery"
+# Distinct shells retain their original REX_BLOCK until the pipes close.
+exec 8> >(REX_BLOCK="$ROOT" exec bash -c 'read -r _')
+export ROOT_SHELL=$!
+exec 9> >(REX_BLOCK="$WORKER" exec bash -c 'read -r _')
+export SHELL_PID=$!
+mkdir "$t"
+# A server upgrade must not prevent a fresh claim either.
+VERSION=1.1.0 REV=32 bash "$backend" claim "$t"
+bash "$backend" start "$t" coord-test
+mkdir -p "$t/worktrees/test"
+bash "$backend" spawn "$t" work-test "$t/worktrees/test" --role review-of-astra --thinking high
+old_dir=$(<"$d/session-dir")
+rm "$d/closed"
+touch "$d/lost"
+reject bash "$backend" prompt "$t" work-test 'unconfirmed before restart'
+rm "$d/lost"
+reject bash "$backend" readopt "$t"
+grep -Fq 'expected a changed Rex instance' "$d/rejected"
+touch "$d/restarted"
+REX_BLOCK="$WORKER" reject bash "$backend" readopt "$t"
+grep -Fq 'run recovery from the recorded root block' "$d/rejected"
+REX_SERVER=/tmp/other.sock HERDR_TASKS_REX_ENDPOINT='' reject bash "$backend" readopt "$t"
+grep -Fq 'Rex endpoint does not match the claim' "$d/rejected"
+touch "$d/stopped"
+reject bash "$backend" readopt "$t"
+grep -Fq 'recorded Rex session not confirmed' "$d/rejected"
+rm "$d/stopped"
+
+# A private PID namespace cannot certify the absence of old host processes.
+ROOT_SHELL=99999999 reject bash "$backend" readopt "$t"
+grep -Fq 'cannot inspect host processes' "$d/rejected"
+
+# A partial archive prevents retry without publishing the new instance.
+mkdir "${old_dir%/*}/before-first-server"
+reject bash "$backend" readopt "$t"
+grep -Fq 'partial readoption' "$d/rejected"
+bash "$backend" inspect "$t" | grep -Fx 'instance: first-server'
+rmdir "${old_dir%/*}/before-first-server"
+
+# A process in a recorded block predating the new server prevents adoption even without pi argv.
+STARTED_AT=2099-01-01T00:00:00Z reject bash "$backend" readopt "$t"
+grep -Fq 'predates Rex' "$d/rejected"
+rm "$d/restarted"
+[[ $(bash "$backend" state "$t" work-test) == idle ]]
+reject bash "$backend" prompt "$t" work-test 'prior delivery must still be pending'
+grep -Fq 'prior delivery unconfirmed' "$d/rejected"
+
+# Until relaunched, a restored shell must never receive a prompt.
+touch "$d/restarted"
+export REPLACEMENT=block:00000000-0000-7000-8000-000000000005
+# An upgrade is recoverable, but neither compatibility floor may be crossed.
+VERSION=1.0.0 reject bash "$backend" readopt "$t"
+grep -Fq 'requires Rex >= 1.0.1' "$d/rejected"
+VERSION=1.1.0 REV=30 reject bash "$backend" readopt "$t"
+grep -Fq 'requires Rex >= 1.0.1' "$d/rejected"
+# Preflight leaves the binding available for the continued root to adopt.
+bash "$backend" readopt "$t" --check
+VERSION=1.1.0 REV=32 bash "$backend" readopt "$t"
+writes=$(wc -l <"$d/writes")
+reject bash "$backend" prompt "$t" work-test 'not for the shell'
+grep -Fq 'awaiting relaunch' "$d/rejected"
+[[ $(wc -l <"$d/writes") == "$writes" ]]
+
+# The root pi now owns the foreground but the restored shell remains Rex's child.
+printf '#!/bin/bash\necho $$ >"$FIXTURE/pi-pid"\n' >"$d/bin/pi"
+restored_shell=$ROOT_SHELL
+export ROOT_SHELL=$$
+bash -c 'export CALLER=$$; exec bash "$@"' _ "$backend" relaunch "$t" coord-test
+[[ $(bash "$backend" state "$t" coord-test) == idle ]]
+
+# A shell PID from a different block must never authorize a close.
+SHELL_PID="$ROOT_SHELL" reject bash "$backend" relaunch "$t" work-test
+grep -Fq 'cannot verify worker shell' "$d/rejected"
+[[ ! -e "$d/closed" ]]
+
+# Never close a restored worker running another foreground program.
+touch "$d/busy"
+reject bash "$backend" relaunch "$t" work-test
+grep -Fq 'worker block is not an idle shell' "$d/rejected"
+[[ ! -e "$d/closed" ]]
+rm "$d/busy"
+
+# Continue exactly once in a fresh block with the same conversation directory.
+bash "$backend" relaunch "$t" work-test | jq -e --arg id "$REPLACEMENT" '.block_id == $id' >/dev/null
+[[ -e "$d/closed" && $(<"$d/session-dir") == "$old_dir" ]]
+grep -Fxq -- --continue "$d/worker-argv"
+# Reviewers must not silently switch to the implementation model.
+expect_model claude-bridge/claude-opus-5-5
+grep -Fxq high "$d/worker-argv"
+[[ $(bash "$backend" state "$t" work-test) == idle ]]
+reject bash "$backend" relaunch "$t" work-test
+grep -Fq 'role not awaiting relaunch' "$d/rejected"
+
+export ROOT_SHELL=$restored_shell
+# Only the foreground pi reporting the root's actual conversation can be adopted.
+# A missing record or a matching UUID reported from a different directory is not proof.
+uuid=01a29c23-a0bc-74a8-8a7f-995034e97c8c
+for scenario in missing wrong-dir unknown-session continued; do
+  rm -f "$d/restarted" "$d/record"
+  export ROOT_CWD="$d/$scenario"
+  t=$ROOT_CWD
+  mkdir "$t"
+  bash "$backend" claim "$t"
+  bash "$backend" start "$t" coord-test
+  dir=$(jq -er .sessionDir "$t/.pi/settings.json")
+  printf '{"type":"session","id":"%s"}\n' "$uuid" >"$dir/history_$uuid.jsonl"
+  echo $$ >"$d/pi-pid"
+  if [[ $scenario == continued ]]; then
+    mkdir -p "$t/worktrees/test"
+    bash "$backend" spawn "$t" work-test "$t/worktrees/test" --model demo/original --thinking high
+    rm "$t/.pi/settings.json" # Simulate a task created before project settings.
+  fi
+  if [[ $scenario == unknown-session ]]; then
+    jq -cn --argjson pid "$$" '{owner:{pid:$pid},program:"pi",command:["pi","--session","00000000-0000-7000-8000-000000000001"]}' >"$d/record"
+  elif [[ $scenario != missing ]]; then
+    reported=$dir
+    if [[ $scenario == wrong-dir ]]; then reported=/other; fi
+    jq -cn --argjson pid "$$" --arg dir "$reported" --arg id "$uuid" \
+      '{owner:{pid:$pid},program:"pi",command:["pi","--session-dir",$dir,"--session",$id]}' >"$d/record"
+  fi
+  touch "$d/restarted"
+  bash "$backend" readopt "$t"
+  if [[ $scenario == continued ]]; then
+    [[ $(bash "$backend" state "$t" coord-test) == idle ]]
+    [[ $(jq -er .sessionDir "$t/.pi/settings.json") == "$dir" ]]
+    bash "$backend" relaunch "$t" work-test --thinking low
+    expect_model demo/original
+    grep -Fxq low "$d/worker-argv"
+  else
+    reject bash "$backend" state "$t" coord-test
+    grep -Fq 'awaiting relaunch' "$d/rejected"
+  fi
+done
 printf '%s\n' 'backend tests passed'
