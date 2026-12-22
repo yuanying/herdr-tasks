@@ -2,7 +2,7 @@
 name: herdr-supervisor
 description: >-
   herdr-tasks の全タスクを束ねる supervisor を起動する。すでに起動していれば、その
-  workspace を教える。トリガー: "herdr-supervisor", "/herdr-supervisor",
+  session を教える。トリガー: "herdr-supervisor", "/herdr-supervisor",
   "supervisor を起動して", "supervisor を立てて", "supervisor はどこ"。使用場面:
   (1) herdr-tasks のタスクが増えて全体を一望したい、(2) タスク同士の依存や衝突を
   管理させたい、(3) 起動済みの supervisor の居場所を知りたい
@@ -21,7 +21,7 @@ herdr-tasks のタスクが増えると、どれが走っていて、どれが�
 
 ## 前提条件
 
-次の節で解決した `HERDR_TASKS_DIR` から `"$HERDR_TASKS_DIR/scripts/backend.sh" detect`（展開した絶対パスで直接） を実行する。判定できなければ中止する。Rex では [バックエンドの運用](../../docs/backends.md#supervisor) を参照し、herdr 操作を実行しない。
+次の節で解決した `HERDR_TASKS_DIR` から `"$HERDR_TASKS_DIR/scripts/backend.sh" detect` を展開した絶対パスで直接実行する。Rex terminal でなければ中止する。[Rex の運用](../../docs/backends.md#supervisor)に従う。
 
 ## herdr-tasks のパスを解決する
 
@@ -45,30 +45,18 @@ test -f "$HERDR_TASKS_DIR/supervisor.md"
 
 | 用途 | 値 |
 |---|---|
-| workspace ラベル | `herdr-supervisor` |
+| session ラベル | `supervisor` |
 | agent 名 | `supervisor` |
 | 専用ディレクトリ | `~/.local/state/herdr-supervisor/`（推奨） |
 
-**supervisor は全体で 1 つだけ立てる。** 名前を固定しているのは、既に居るかどうかを
-この名前で引くためである。
+**supervisor は全体で 1 つだけ立てる。** 名前だけでなく稼働枠の ID で照合する。
 
 ## 1. 既に居ないか確かめる
 
-専用ディレクトリがある場合は稼働枠を `backend.sh inspect` で確認する。別 backend の稼働枠があれば新規起動せず、運用者に停止確認を求める。Rex の実体は `backend.sh check` / `state` で、Rex の枠が無い旧環境は運用者に確認する。不明なら新規起動しない。以下は herdr の場合。
-
-```bash
-herdr workspace list
-herdr agent list
-```
-
-ラベル `herdr-supervisor` の workspace と、名前 `supervisor` の agent を探す。
-
-- **agent が生きている** — 新しく立てない。workspace ID とラベル、
-  `herdr agent attach supervisor` で覗ける旨をユーザーに伝えて終わる。
-- **workspace だけが残り、agent が無い** — `herdr tab list --workspace <その workspace ID>` で
-  root pane を読み、手順 4 の `herdr agent start` から起動し直す。専用ディレクトリと入口は
-  残っているはずだが、手順 3 は何度実行してもよいので通しておく。
-- **どちらも無い** — 手順 2 から進める。
+専用ディレクトリが無ければ手順 2 へ。既にあれば、手順 2 のパスを使い、
+`"$B" inspect "$SUPERVISOR_DIR"` → `check` → `state "$SUPERVISOR_DIR" supervisor` で確認する。
+稼働中なら手順 6 の案内だけ行う。枠がない、接続できない、実体が不明な場合は新規起動せず、
+運用者と [停止と再開](../../docs/backends.md#停止と再開) を確認する。
 
 ## 2. 専用ディレクトリを作る
 
@@ -79,7 +67,7 @@ B="$HERDR_TASKS_DIR/scripts/backend.sh"  # 実行時は展開した絶対パス�
 "$B" claim "$SUPERVISOR_DIR"
 ```
 
-既存の稼働枠を使って接続し直す場合は claim しない。枠のない既存環境や backend 切替時は [停止と再開](../../docs/backends.md#停止と再開) に従う。
+既存の稼働枠を使って接続し直す場合は claim しない。枠のない既存環境の復旧時は [停止と再開](../../docs/backends.md#停止と再開) に従う。
 
 **タスクディレクトリの親（`~/.local/state/herdr-tasks/`）の中には作らない。** supervisor は
 そこを走査して一覧を作るため、中に置くと自分自身がタスクとして混ざる。
@@ -97,38 +85,32 @@ B="$HERDR_TASKS_DIR/scripts/backend.sh"  # 実行時は展開した絶対パス�
 タスクディレクトリの親が既定と違うなら、第 2 引数に絶対パスで渡す。
 何度実行してもよい。手で書かれた同名ファイルは上書きしない。
 
-## 4. workspace / session を作って起動する
+## 4. session を作って起動する
 
-Rex の場合は `"$B" start "$SUPERVISOR_DIR" supervisor`。herdr の場合は `"$B" model-plan "$SUPERVISOR_DIR" supervisor` で表示された `agent:` / `model:` を `KIND` / `MODEL` に使う。既定は pi / Opus（提案）で、[役割別の上書き](../../docs/backends.md#役割別の-agent-とモデル)が使える。新規 workspace の作成前に `"$B" reserve-herdr "$SUPERVISOR_DIR" supervisor "$SUPERVISOR_DIR"`。以下は herdr の例。
+既定は pi / Opus。[役割別の上書き](../../docs/backends.md#役割別の-agent-とモデル)が使える。
 
 ```bash
-herdr workspace create --cwd "$SUPERVISOR_DIR" --label herdr-supervisor --no-focus
-herdr agent start supervisor --kind "$KIND" --pane "$ROOT_PANE" -- --model "$MODEL"
+"$B" model-plan "$SUPERVISOR_DIR" supervisor
+"$B" start "$SUPERVISOR_DIR" supervisor
 ```
 
-`$ROOT_PANE` は `workspace create` の応答の `.result.root_pane.pane_id` から読む。推測しない。新規なら `"$B" record-herdr "$SUPERVISOR_DIR" "$WORKSPACE_ID"` で応答の workspace ID を記録する。
+応答の session / block ID を確認する。結果不明なら再試行しない。
 コマンドは引数を具体値に展開し、別々の単独コマンドとして実行する。
 
 ## 5. 手順書を渡す
 
-Rex は `"$B" prompt "$SUPERVISOR_DIR" supervisor "<下と同じ指示>"`。着弾不明なら再送しない。以下は herdr の例。
-
 ```bash
-"$HERDR_TASKS_DIR/scripts/prompt-agent.sh" supervisor \
+"$B" prompt "$SUPERVISOR_DIR" supervisor \
   "あなたは herdr-tasks の supervisor です。まず $HERDR_TASKS_DIR/supervisor.md を読み、手順 0 の前提確認を済ませてから、ユーザーの依頼を待ってください。"
 ```
 
-`prompt-agent.sh` は agent がプロンプトを受け付けられるまで待ち、送信後に着弾を確認する
-（→ herdr-tasks の `SKILL.md`「プロンプトの着弾を確認する」）。exit 2 は directory trust の
-確認で止まっている。agent の `cwd` が今作った `$SUPERVISOR_DIR` と一致する場合だけ承認し、
-同じコマンドを再実行する。
+着弾不明なら再送しない。
 
 ## 6. 伝えて終わる
 
 フォーカスは移さない。ユーザーに次を伝える。
 
-- workspace ID とラベル `herdr-supervisor`
-- agent 名 `supervisor`（`herdr agent attach supervisor` で覗ける旨）
+- session ID と agent 名 `supervisor`（`"$B" read "$SUPERVISOR_DIR" supervisor` で確認できる）
 - 専用ディレクトリのパス
 
 supervisor は起動しただけでは何もしない。ユーザーに聞かれてから一覧を作る。

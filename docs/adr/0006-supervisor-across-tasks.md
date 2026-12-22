@@ -1,7 +1,7 @@
 # 0006. 全タスクを束ねる supervisor を置き、STATE.md に状態行を持たせる
 
 - Date: 2026-10-23
-- Status: Accepted
+- Status: Accepted（端末の操作・状態照合と supervisor の端末ラベルは [ADR 0013](0013-rex-only.md) が改めている）
 
 ## Context
 
@@ -140,3 +140,7 @@ herdr-tasks は 1 タスク = 1 workspace で coordinator を常駐させる（A
   中に置いてあることが前提であり、単独で配ると動かない。
 - 入口の生成処理を共有したため、マーカー行の形式を変えるときは 2 つの入口に同時に効く。
   既存の生成物との互換を壊さないよう、マーカーの先頭は変えない。
+
+## Related ADRs
+
+- Related: [ADR-0013 端末のバックエンドを Rex に限定する](0013-rex-only.md) — 監督対象と取り次ぎ先は同じ Rex サーバーに限定する。

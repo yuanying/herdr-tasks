@@ -6,7 +6,7 @@ d="$(mktemp -d)"
 d="$(cd -P "$d" && pwd)"
 trap 'rm -rf "$d"' EXIT
 export FIXTURE="$d" PATH="$d/bin:$PATH" HOME="$d/home"
-unset HERDR_ENV REX_SERVER REX_BLOCK HERDR_TASKS_REX_ENDPOINT
+unset REX_SERVER REX_BLOCK HERDR_TASKS_REX_ENDPOINT
 mkdir -p "$d/bin" "$d/task" "$d/supervisor"
 export SESSION=session:00000000-0000-7000-8000-000000000001
 export ROOT=block:00000000-0000-7000-8000-000000000002
@@ -125,17 +125,14 @@ reject() {
   fi
 }
 
+# A CLI on PATH alone does not identify a Rex terminal.
+reject bash "$backend" detect
+
 # A second controller cannot claim a task until an operator verifies the original was stopped.
-export HERDR_ENV=1 HERDR_SOCKET_PATH="$d/herdr.sock"
-bash "$backend" claim "$d/task"
-# A different named herdr server on the same host cannot use the old claim.
-HERDR_SOCKET_PATH="$d/other-herdr.sock" reject bash "$backend" check "$d/task"
-printf 'existing task record\n' >"$d/task/TASK.md"
-unset HERDR_ENV
 export REX_SERVER="$NEW_SERVER" REX_BLOCK="$ROOT"
+bash "$backend" claim "$d/task"
+printf 'existing task record\n' >"$d/task/TASK.md"
 reject bash "$backend" claim "$d/task" --verified-stopped
-reject bash "$backend" start "$d/task" coord-test
-[[ ! -e "$d/new" ]]
 bash "$backend" retire "$d/task" --verified-stopped
 bash "$backend" claim "$d/task" --verified-stopped
 # Plain pi --continue and the root launcher must resolve the same isolated directory.
@@ -216,25 +213,16 @@ touch "$d/restarted"
 reject bash "$backend" state "$d/task" work-test
 rm "$d/restarted"
 
-# A failed probe never releases the claim, including when switching back to herdr.
+# A failed probe never releases the claim.
 touch "$d/unreachable"
 reject bash "$backend" state "$d/task" work-test
-unset REX_SERVER REX_BLOCK
-export HERDR_ENV=1
 reject bash "$backend" claim "$d/task" --verified-stopped
-bash "$backend" retire "$d/task" --verified-stopped
-bash "$backend" claim "$d/task" --verified-stopped
-bash "$backend" check "$d/task"
-
-# herdr gets a model/kind plan without any socket request or launch wrapper.
-printf '%s\n' 'agent.design: claude' 'model.design: user-claude-model' >>"$HOME/.config/herdr-tasks/models"
-plan="$(bash "$backend" model-plan "$d/task" design --model explicit-claude-model)"
-test "$plan" = $'agent: claude\nmodel: explicit-claude-model'
+# Preview a Rex launch without contacting the unavailable server.
+plan="$(bash "$backend" model-plan "$d/task" design --model explicit-model)"
+test "$plan" = $'agent: pi\nmodel: explicit-model'
 rm "$d/unreachable"
 
 # A lost launch reply leaves a reservation even when the server remains reachable.
-unset HERDR_ENV
-export REX_SERVER="$NEW_SERVER" REX_BLOCK="$ROOT"
 mkdir "$d/lost-task"
 bash "$backend" claim "$d/lost-task"
 touch "$d/lost-start"
@@ -244,8 +232,6 @@ reject bash "$backend" start "$d/lost-task" coord-other
 [[ "$(grep -c '^' "$d/new")" == 2 ]]
 
 # The supervisor is a Rex root in its own directory, rather than borrowing a task's session.
-unset HERDR_ENV
-export REX_SERVER="$NEW_SERVER" REX_BLOCK="$ROOT"
 bash "$backend" claim "$d/supervisor"
 bash "$backend" start "$d/supervisor" supervisor
 [[ "$(grep -c '^' "$d/new")" == 3 ]]

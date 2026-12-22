@@ -13,7 +13,7 @@ source "$here/lib/models.sh"
 source "$here/lib/rex-recovery.sh"
 
 usage() {
-  fail 'usage: backend.sh detect | {claim|inspect|check|retire|record-herdr|reserve-herdr|release-herdr|model-plan|start|spawn|readopt|relaunch|session|state|wait|read|prompt|ack|answer|close-worker|stop} TASK_DIR [args]'
+  fail 'usage: backend.sh detect | {claim|inspect|check|retire|model-plan|start|spawn|readopt|relaunch|session|state|wait|read|prompt|ack|answer|close-worker|stop} TASK_DIR [args]'
 }
 
 valid_id() {
@@ -21,14 +21,8 @@ valid_id() {
 }
 
 detect() {
-  if [[ ${HERDR_ENV:-} == 1 ]]; then
-    [[ -z ${REX_BLOCK:-} ]] || fail 'both herdr and Rex context present; use an unambiguous terminal'
-    echo herdr
-  elif valid_id block "${REX_BLOCK:-}"; then
-    echo rex
-  else
-    fail 'run inside herdr or Rex; a CLI on PATH is not a backend context'
-  fi
+  valid_id block "${REX_BLOCK:-}" || fail 'run inside a Rex terminal with a full REX_BLOCK ID'
+  echo rex
 }
 
 op="${1:-}"
@@ -91,14 +85,10 @@ require_run() {
   load_run
   [[ "$(<"$run/backend")" == "$backend" && "$(<"$run/host")" == "$(hostname)" ]] ||
     fail 'another backend or host owns this runtime; verify it stopped before retiring'
-  if [[ "$backend" == rex ]]; then
-    resolve_endpoint
-    [[ "$(<"$run/endpoint")" == "$endpoint" ]] || fail 'Rex endpoint does not match the claim'
-    if [[ ${1:-} != changed-instance ]]; then verify_instance; fi
-    verify_caller
-  else
-    [[ ${HERDR_SOCKET_PATH:-} == "$(<"$run/endpoint")" ]] || fail 'herdr socket does not match the claim'
-  fi
+  resolve_endpoint
+  [[ "$(<"$run/endpoint")" == "$endpoint" ]] || fail 'Rex endpoint does not match the claim'
+  if [[ ${1:-} != changed-instance ]]; then verify_instance; fi
+  verify_caller
 }
 
 verify_instance() {
@@ -281,23 +271,16 @@ case "$op" in
     if [[ -e "$task/TASK.md" || -e "$task/STATE.md" || -d "$task/worktrees" || -e "$task/AGENTS.md" ]]; then
       [[ ${1:-} == --verified-stopped ]] || fail 'existing records: operator must verify the old runtime stopped'
     fi
-    if [[ "$backend" == rex ]]; then
-      resolve_endpoint
-      verify_caller
-      require_version
-      server="$(instance)" || fail 'cannot identify Rex server'
-    else
-      [[ ${HERDR_SOCKET_PATH:-} == /* ]] || fail 'herdr socket is not identified by this terminal'
-      endpoint="$HERDR_SOCKET_PATH"
-    fi
+    resolve_endpoint
+    verify_caller
+    require_version
+    server="$(instance)" || fail 'cannot identify Rex server'
     run="$(mktemp -d "$state_dir/run.XXXXXXXX")"
     mkdir -- "$run/agents"
     printf '%s\n' "$backend" >"$run/backend"
     hostname >"$run/host"
     printf '%s\n' "$endpoint" >"$run/endpoint"
-    if [[ "$backend" == rex ]]; then
-      printf '%s\n' "$server" >"$run/instance"
-    fi
+    printf '%s\n' "$server" >"$run/instance"
     printf '%s\n' "$run" >"$run/pointer"
     mv -- "$run/pointer" "$active"
     ;;
@@ -313,36 +296,17 @@ case "$op" in
     require_run
     echo "$backend"
     ;;
-  record-herdr)
-    [[ $# == 1 && "$backend" == herdr && "$1" =~ ^w[a-zA-Z0-9]+$ ]] || usage
-    lock; require_run
-    [[ ! -e "$run/session" ]] || fail 'workspace already bound'
-    printf '%s\n' "$1" >"$run/session"
-    ;;
-  reserve-herdr)
-    [[ $# == 2 && "$backend" == herdr ]] || usage
-    lock; require_run
-    cwd="$(cd -P -- "$2" && pwd)" || fail 'invalid agent cwd'
-    reserve "$1" "$cwd"
-    ;;
-  release-herdr)
-    [[ $# == 2 && "$backend" == herdr && "$1" == work-* && "$2" == --verified-stopped ]] || usage
-    lock; require_run; role_path "$1"
-    [[ -d "$role" ]] || fail 'no worker reservation'
-    archive="$(mktemp -d "$run/released.XXXXXXXX")"
-    mv -- "$role" "$archive/"
-    ;;
   model-plan)
     # Print the plan for a separate launch; no socket access or reservation.
     [[ $# -ge 1 ]] || usage
     resolve_model "$task" "$@"
     if [[ "$selected_agent" != agy || "$1" != review-* ]]; then
-      check_interactive_model "$backend"
+      check_interactive_model
     fi
     printf 'agent: %s\nmodel: %s\n' "$selected_agent" "$selected_model"
     ;;
   readopt)
-    [[ "$backend" == rex && ( $# == 0 || ( $# == 1 && "$1" == --check ) ) ]] || usage
+    [[ $# == 0 || ( $# == 1 && "$1" == --check ) ]] || usage
     if [[ $# == 0 ]]; then
       lock
     else
@@ -351,7 +315,6 @@ case "$op" in
     readopt "$@"
     ;;
   start|spawn|relaunch)
-    [[ "$backend" == rex ]] || fail 'use model-plan and direct herdr commands for sandbox allowlisting'
     lock; require_run
     saved_agent='' saved_model='' saved_thinking=''
     if [[ "$op" == relaunch ]]; then
@@ -428,21 +391,19 @@ case "$op" in
       [[ "$explicit_agent" == pi && -n "$explicit_model" ]] || fail 'panel requires explicit --agent pi --model'
     fi
     resolve_model "${model_args[@]}"
-    check_interactive_model "$backend"
+    check_interactive_model
     start_rex "$name" "$cwd" "$selected_model"
     ;;
   session)
     [[ $# == 0 ]] || usage
     require_run
     [[ -s "$run/session" ]] || fail 'session not recorded'
-    if [[ "$backend" == rex ]]; then
-      load_session
-      [[ "$(session_present)" == true ]] || fail 'recorded Rex session not confirmed'
-    fi
+    load_session
+    [[ "$(session_present)" == true ]] || fail 'recorded Rex session not confirmed'
     printf '%s\n' "$(<"$run/session")"
     ;;
   state|wait|read)
-    [[ $# == 1 && "$backend" == rex ]] || usage
+    [[ $# == 1 ]] || usage
     require_run; load_block "$1"
     case "$op" in
       state) status ;;
@@ -456,7 +417,6 @@ case "$op" in
     esac
     ;;
   prompt|ack)
-    [[ "$backend" == rex ]] || fail 'use scripts/prompt-agent.sh on herdr'
     lock; require_run
     if [[ "$op" == ack ]]; then
       [[ $# == 1 ]] || usage
@@ -491,7 +451,7 @@ case "$op" in
     ;;
   answer)
     # Answers the pi dialog the coordinator (or the user through it) has already read.
-    [[ $# == 3 && "$backend" == rex && -n "$2" && -n "$3" ]] || usage
+    [[ $# == 3 && -n "$2" && -n "$3" ]] || usage
     lock; require_run; load_block "$1"
     [[ "$block" != "$REX_BLOCK" ]] || fail 'do not answer the calling agent'
     # Without a dialog, the keys would become a prompt in the pi editor.
@@ -515,14 +475,14 @@ case "$op" in
     fail 'dialog still shown after answering; inspect before answering again'
     ;;
   close-worker)
-    [[ $# == 1 && "$backend" == rex ]] || usage
+    [[ $# == 1 ]] || usage
     [[ "$1" == work-* ]] || panel_name "$1" || usage
     lock; require_run; load_block "$1"; verify_block
     [[ "$block" != "$REX_BLOCK" ]] || fail 'cannot close the calling block'
     close_block
     ;;
   stop)
-    [[ $# == 0 && "$backend" == rex ]] || usage
+    [[ $# == 0 ]] || usage
     lock; require_run; load_session
     [[ "$(session_present)" == true ]] || fail 'cannot confirm exact live session; do not interpret as stopped'
     blocks="$(rex block ls -s "$session" -q --short=false)" || fail 'Rex block membership unknown'

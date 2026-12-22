@@ -36,6 +36,7 @@ poteto-mode の進め方を選んでも、標準タスクの承認や既存の�
 
 ## Related ADRs
 
+- Related: [ADR-0013 端末のバックエンドを Rex に限定する](0013-rex-only.md) — 承認の規則は維持し、委譲先の端末は Rex に限定する。
 - Related: [ADR 0002「1 タスクを 1 workspace とし、作業リポジトリを tab にまとめる」](0002-task-workspace-with-repository-tabs.md)。workspace の構成は維持し、片付け前の承認だけ有効タスクを標準運用の適用外とする。
 - Related: [ADR 0004「worker のライフサイクルは 1 PR で閉じる」](0004-worker-lifecycle.md)。PR 担当 worker の責務は維持する。
 

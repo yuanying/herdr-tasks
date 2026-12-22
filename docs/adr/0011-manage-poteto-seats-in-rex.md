@@ -27,6 +27,7 @@ poteto-mode はタスクごとに選ぶ進め方で、PR 担当 worker のほか
 
 ## Related ADRs
 
+- Related: [ADR-0013 端末のバックエンドを Rex に限定する](0013-rex-only.md) — 補助席の稼働枠は維持し、herdr との併用はしない。
 - Related: [ADR-0007 poteto-mode の実行方針をタスク単位で選ぶ](0007-opt-in-poteto-mode.md) — 選択と PR の責任分担を維持する。
 - Related: [ADR-0008 停止したタスクを別のターミナルバックエンドで復旧する](0008-recover-tasks-between-terminal-backends.md) — 稼働枠と停止確認の境界を補助席にも適用する。
 - Related: [ADR-0010 agent とモデルを役割で選び、agy のレビューは単発で実行する](0010-role-models-and-one-shot-reviews.md) — 通常の役割別選択と poteto-mode の明示指定を両立させる。

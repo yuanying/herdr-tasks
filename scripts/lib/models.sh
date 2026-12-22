@@ -69,9 +69,9 @@ resolve_model() {
 }
 
 check_interactive_model() {
-  case "$1:$selected_agent" in
-    rex:pi|herdr:pi|herdr:claude|herdr:codex) ;;
-    *:agy) fail 'agy is not supported interactively by herdr-tasks; use review-agy.sh for a one-shot review' ;;
-    *) fail "agent kind is not supported by the $1 backend" ;;
+  case "$selected_agent" in
+    pi) ;;
+    agy) fail 'agy is not supported interactively by herdr-tasks; use review-agy.sh for a one-shot review' ;;
+    *) fail "agent kind is not supported by Rex" ;;
   esac
 }
