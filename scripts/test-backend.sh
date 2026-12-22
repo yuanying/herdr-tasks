@@ -145,6 +145,8 @@ bash "$backend" start "$d/task" coord-test
 root_dir=$(jq -er 'select(.theme == "dark") | .sessionDir' "$d/task/.pi/settings.json")
 [[ -d "$root_dir" && "$root_dir" == "$d/task/"*/agents/coord-test/sessions ]]
 if grep -Fq -- --session-dir "$d/new"; then exit 1; fi
+# Project trust must not block the first prompt to a newly launched root.
+grep -Fwq -- --no-approve "$d/new"
 [[ "$(grep -c '^' "$d/new")" == 1 ]]
 [[ "$(<"$d/task/TASK.md")" == 'existing task record' ]]
 
@@ -300,6 +302,7 @@ reject bash "$backend" spawn "$t" work-demo "$t/worktrees/demo" --thinking typo
 grep -Fq 'invalid pi thinking level' "$d/rejected"
 bash "$backend" spawn "$t" work-demo "$t/worktrees/demo" --role design --agent pi --model demo/pr --thinking high
 expect_model demo/pr
+if grep -Fxq -- --no-approve "$d/worker-argv"; then exit 1; fi
 [[ "$(awk '$0 == "--thinking" {getline; print}' "$d/worker-argv")" == high ]]
 
 # A missing explicit model must not fall back to the role or consume the seat name.
@@ -308,6 +311,7 @@ grep -Fq 'panel requires explicit --agent pi --model' "$d/rejected"
 bash "$backend" spawn "$t" "$seat" "$dir" --agent pi --model demo/seat --thinking xhigh |
   jq -e '.thinking == "xhigh"' >/dev/null
 expect_model demo/seat
+if grep -Fxq -- --no-approve "$d/worker-argv"; then exit 1; fi
 [[ "$(awk '$0 == "--thinking" {getline; print}' "$d/worker-argv")" == xhigh ]]
 
 # A blocked agent can be inspected but must not receive a prompt.

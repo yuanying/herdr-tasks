@@ -202,6 +202,9 @@ start_rex() {
   if [[ "$op" == relaunch ]]; then launcher+=(--continue); fi
   if [[ "$op" == spawn || ( "$op" == relaunch && "$name" != "$root" ) ]]; then
     launcher+=(--session-dir "$role/sessions")
+  else
+    # Root sessionDir is read before trust; ignore other project resources.
+    launcher+=(--no-approve)
   fi
   if [[ "$op" == relaunch ]]; then relaunch_rex; fi
   local command=(--env "HERDR_TASKS_REX_ENDPOINT=$endpoint" -- "${launcher[@]}")

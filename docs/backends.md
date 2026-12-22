@@ -48,7 +48,7 @@ B="<herdr-tasks スキルへの絶対パス>/scripts/backend.sh"  # 実行時は
 - **herdr**: 新規 workspace の作成前に `"$B" reserve-herdr "$TASK_DIR" "$COORD_NAME" "$TASK_DIR"`。従来どおり workspace を作り、応答から取得した workspace ID を `"$B" record-herdr "$TASK_DIR" "$WORKSPACE_ID"` に渡す。その後、同じ応答の root pane に、`model-plan` で解決した agent とモデルを指定して開始する。名前だけで既存 workspace を使わない。
 - **Rex**: `"$B" start "$TASK_DIR" "$COORD_NAME"`。Rex の session / 先頭 window / block の作成と pi 起動は `rex new` の一操作で行う。root は task cwd（supervisor ならその専用ディレクトリ）、他の役は `spawn` で task session 内の新しい window に立てる。返る ID は `TASK.md` の実行環境にバックエンド名と併記できるが、**自動操作は稼働枠に保存した ID を使う**。起動結果が不明なら再度 `start` しない。
 
-Rex の root（coordinator / supervisor）では `start` が専用 cwd の `.pi/settings.json` に `sessionDir` として稼働枠内の会話ディレクトリの絶対パスを設定する。既存のほかのキーは残し、別の `sessionDir` は上書きしない。初回の project trust は運用者が画面を確認して判断する。会話の検索に trust は不要。worker / 補助席の cwd には設定を書かず、起動引数で保存先を指定する。
+Rex の root（coordinator / supervisor）では `start` が専用 cwd の `.pi/settings.json` に `sessionDir` として稼働枠内の会話ディレクトリの絶対パスを設定する。既存のほかのキーは残し、別の `sessionDir` は上書きしない。`start` と root の `relaunch` は、最初の `prompt` が project trust の確認で止まらないよう pi に `--no-approve` を渡す。pi は trust の判定前に `sessionDir` を読むため、会話の保存先は有効なまま、その起動に限りほかの保護対象の project 設定・資源を読み込まない。利用者の trust 設定は変更しない。worker / 補助席にはこのフラグを付けず、cwd に設定を書かずに起動引数で保存先を指定する。
 
 Rex の `spawn` は `work-*` とタスクの `worktrees/` 配下の組を使う。例外は [poteto-mode の補助席](../harness/poteto-mode.md#rex)だけで、`panel-<slug>-<seat>` と `notes/poteto/<名前>` の組を使い、`--agent pi` と `--model` を必ず明示する。どちらも `close-worker TASK_DIR NAME` で呼び出し元以外の記録済み block を閉じる。名前の予約は消えない。`--thinking` は pi 起動時だけの指定（off / minimal / low / medium / high / xhigh / max）。役割の設定には保存せず、省略時は pi に任せる。
 
@@ -86,6 +86,7 @@ Rex の管理 block には手入力・別の agent 起動・他の session へ�
 サーバーの再起動で instance だけが変わり、**同じホスト・endpoint の同じ稼働枠**を使い続ける場合に限る。Rex が復元したのは端末で、元の pi ではない（[検証記録](backend-verification.md#rex-再起動時の復元2026-12-22)）。Linux ホストの `/usr/bin/python3`（3.7 以上）と、ホストの全プロセスが見える `/proc` が必要。
 
 1. 運用者は `inspect` で session と `root-request` の block を照合する。**coordinator が自動で戻っていなければ、復元された root block の zsh でタスクディレクトリに移り、`pi --continue` を実行する。** 既に pi がいれば二重に起動しない。supervisor は専用ディレクトリで同様に行う。
+   - 手動の `pi --continue` では初回に project trust の確認が出ることがある。`Trust` と `Do not trust` のどちらでも会話は見つかる。確認を出さずに保護対象の project 資源を無視するなら `pi --continue --no-approve` を使う。
    - `REX_SERVER` が無ければ起動前に上記の endpoint を明示する。`PI_CODING_AGENT_SESSION_DIR` は project 設定より優先されるので外しておく。
    - **旧タスクで root の設定が無ければ初回のみ** `pi --session-dir <root 役の sessions の絶対パス> --continue`。保存先は `.herdr-tasks-runtime/active` が指す run の `agents/<root 名>/sessions`。`readopt` が project 設定を追加する。
 2. 戻った会話を確認し、運用者は「Rex が再起動した」と伝える。coordinator が自分の block から `"$B" readopt "$TASK_DIR"` を実行する。Rex 起動前から残るプロセスが無く、前景の pi の起動時刻・cwd・Rex が報告した会話 ID と保存先を照合できれば `<root 名> adopted` となる。`state` でも本人を確認する。
