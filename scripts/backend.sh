@@ -90,8 +90,10 @@ require_run() {
   verify_caller
   if [[ -s "$run/root-request" && "$op" != start ]]; then
     root="$(<"$run/root-request")"
-    load_block "$root"
+    load_session
     [[ $(session_present) == true ]] || fail 'recorded Rex session not confirmed'
+    if [[ "$op" == check || "$op" == stop ]]; then return; fi
+    load_block "$root"
     verify_block
     case "$op" in
       spawn|relaunch|close-worker|answer)
@@ -176,15 +178,19 @@ status() {
     esac
     if [[ "$op" == prompt ]]; then
       [[ $(jq -r '.foreground.cwd' <<<"$process") == "$task" && -d "$role/sessions" ]] &&
-        jq -e --arg dir "$role/sessions" '.sessionDir == $dir' "$task/.pi/settings.json" >/dev/null ||
-        fail 'cannot verify root pi receipt directory'
+        block_call program_resume_records | jq -e --arg pid "$pid" --arg dir "$role/sessions" '
+          [.records[] | select(.program == "pi" and (.owner.pid | tostring) == $pid)]
+          | length == 1 and (.[0].command | .[0] == "pi" and
+              [indices("--session-dir")[] as $i | .[$i+1]] == [$dir])' >/dev/null ||
+        fail 'cannot verify root pi receipt directory from foreground resume record; no input sent'
     fi
   else
     if [[ -f "$role/awaiting-relaunch" ]] || { [[ ! -d "$role/launched" ]] &&
         compgen -G "$role/before-*" >/dev/null && ! compgen -G "$role/previous.*" >/dev/null; }; then
+      inspect_processes
       echo stopped; return
     fi
-    if [[ ! -s "$role/launched/pid" ]]; then echo starting; return; fi
+    if [[ ! -s "$role/launched/pid" ]]; then inspect_processes; echo starting; return; fi
     pid="$(<"$role/launched/pid")"
     if ! launch_alive "$role/launched"; then
       if block_present; then
@@ -192,7 +198,8 @@ status() {
         jq -e --arg pid "$pid" '
           has("foreground") and (.foreground == null or
             (.foreground.pid == .child.pid and
-              ((.foreground.pid | tostring) == $pid or (.foreground.argv0 // "" | split("/") | last) != "pi")))' <<<"$process" >/dev/null ||
+              (if (.foreground.pid | tostring) == $pid then .last_exit != null
+               else (.foreground.argv0 // "" | split("/") | last) != "pi" end)))' <<<"$process" >/dev/null ||
           fail 'worker block is not an idle shell'
       fi
       echo stopped; return

@@ -49,7 +49,7 @@ B="<herdr-tasks スキルへの絶対パス>/scripts/backend.sh"  # 実行時は
 
 Rex の root（coordinator / supervisor）では `start` が専用 cwd の `.pi/settings.json` に `sessionDir` として稼働枠内の会話ディレクトリの絶対パスを設定する。既存のほかのキーは残し、同じタスクの退役済み root を指す場合を除いて別の `sessionDir` は上書きしない。`start` は、最初の `prompt` が project trust の確認で止まらないよう pi に `--no-approve` を渡す。pi は trust の判定前に `sessionDir` を読むため、会話の保存先は有効なまま、その起動に限りほかの保護対象の project 設定・資源を読み込まない。利用者の trust 設定は変更しない。worker / 補助席にはこのフラグを付けず、cwd に設定を書かずに起動引数で保存先を指定する。
 
-Rex の `spawn` は `work-*` とタスクの `worktrees/` 配下の組を使う。例外は [poteto-mode の補助席](../harness/poteto-mode.md#rex)だけで、`panel-<slug>-<seat>` と `notes/poteto/<名前>` の組を使い、`--agent pi` と `--model` を必ず明示する。どちらも `close-worker TASK_DIR NAME` で呼び出し元以外の記録済み block を閉じる。名前の予約は消えない。`--thinking` は pi 起動時だけの指定（off / minimal / low / medium / high / xhigh / max）。役割全体の設定にはせず、`spawn` ごとに再起動用の記録を残す。初回に省略した場合は pi に任せる。
+Rex の `spawn` は `work-*` とタスクの `worktrees/` 配下の組を使う。例外は [poteto-mode の補助席](../harness/poteto-mode.md#rex)だけで、`panel-<slug>-<seat>` と `notes/poteto/<名前>` の組を使い、`--agent pi` と `--model` を必ず明示する。どちらも root block から `close-worker TASK_DIR NAME` で記録済みの worker / 補助席の block を閉じる。名前の予約は消えない。`--thinking` は pi 起動時だけの指定（off / minimal / low / medium / high / xhigh / max）。役割全体の設定にはせず、`spawn` ごとに再起動用の記録を残す。初回に省略した場合は pi に任せる。
 
 Rex の起動・委譲の例（task の文書と worktree の作り方は従来どおり）:
 
@@ -84,9 +84,10 @@ worker / 補助席の block には手入力・別の agent 起動・他の sessi
 
 同じホスト・endpoint に記録した session と root block があれば、instance が変わってもそのまま使う。Rex が復元したのは端末で、元の pi ではない（[検証記録](backend-verification.md#rex-再起動時の復元2026-12-22)）。
 
-1. 運用者は復元された root block のタスクディレクトリ（supervisor は専用ディレクトリ）で `pi`、`pi --continue`、`claude`、`codex`、`agy` のいずれかを起動し、「Rex が再起動した」と伝える。既に agent がいれば二重に起動しない。`AGENTS.md`（Claude は `CLAUDE.md` 経由）から手順書へ入る。agy の workspace rule にも `AGENTS.md` が含まれる（`agy changelog` で確認）。接続先が環境に無ければ前提のとおり明示する。
-2. root はこの block の前景の agent。シェルなら `state` は `stopped`、pi 以外の agent なら `foreign`。pi は前景 PID の状態を使い、役の保存先に受領を記録できる場合だけ `prompt` する。保存先を起動引数や環境で上書きしない。別の agent には運用者が直接伝える。
-3. coordinator は会話だけを失った場合も `STATE.md` と `inspect` / `state`、Git・PR を照合する。worker / 補助席は起動 PID が消えたか起動時刻が違えば `stopped`（時刻のない旧記録は PID と前景で判断）。旧復旧手順で再起動待ちの役も含む。未完で `stopped` の役だけを root block から戻す。
+1. 運用者は復元された root block のタスクディレクトリ（supervisor は専用ディレクトリ）で `pi`、`pi --continue`、`claude`、`codex`、`agy` のいずれかを起動し、「Rex が再起動した」と伝える。既に agent がいれば二重に起動しない。`AGENTS.md`（Claude は `CLAUDE.md` 経由）から手順書へ入る。agy の workspace rule にも `AGENTS.md` が含まれる（agy 1.5.32 の `agy changelog`「workspace rule files」、2026-12-22 確認）。接続先が環境に無ければ前提のとおり明示する。
+   - 手動起動の pi は `.pi/` に対して project trust の確認を出すことがある。`Trust` / `Do not trust` どちらでも `sessionDir` の会話は見つかる。確認を出さずに起動するには `pi --no-approve`（続けるなら `--continue` も付ける）。
+2. root はこの block の前景の agent。シェルなら `state` は `stopped`、pi 以外の agent なら `foreign`。pi は前景 PID の状態を使い、`program_resume_records` でその PID の pi が報告した `--session-dir` が役の `sessions/` と一致する場合だけ `prompt` する。報告が無い、または一意に確認できない場合は送らない。保存先を起動引数や環境で上書きしない。別の agent には運用者が直接伝える。
+3. coordinator は会話だけを失った場合も `STATE.md` と `inspect` / `state`、Git・PR を照合する。worker / 補助席は起動 PID が消えたか起動時刻が違えば `stopped`（時刻のない旧記録は PID ファイルの更新後に起動したプロセスを別物とみなす）。Rex が記録した PID を生きた前景として報告していれば、矛盾を停止とみなさず調査する。旧復旧手順で再起動待ちの役も `stopped` とする。未完で `stopped` の役だけを root block から戻す。
 
    ```bash
    "$B" relaunch "$TASK_DIR" "$WORKER_NAME"
@@ -95,7 +96,7 @@ worker / 補助席の block には手入力・別の agent 起動・他の sessi
 
    `relaunch TASK_DIR NAME [--role ROLE] [--agent pi] [--model MODEL] [--thinking LEVEL]`。cwd は記録から、worker / 補助席の役割と明示した agent・モデル・thinking は `spawn` 時の記録から復元する。今回の明示引数があれば項目ごとに優先する。未指定のモデル等は通常の設定から解決する。記録の無い旧 worker の既定は `implement` なので、異なる役割や明示引数は再指定する。旧補助席には `--agent pi --model MODEL` を明示する。root 自身には `relaunch` を使わない。
 
-Linux ホストの全プロセスが見える `/proc` と `/usr/bin/python3`（3.7 以上）が必要。記録した起動プロセスがまだ生きていれば戻さない。旧 block が残る場合はそのシェルの所属と、Rex 起動前から同じ block に残るプロセスが無いことも調べる。空のシェルだけを閉じる。旧 block が消えていればその検査と閉鎖は省く。どちらも同じ session の新 block で、同じ保存先から `--continue` する。旧起動と未確認の指示は役の `previous.*` に退避する。別の前景、検査不能、起動や着弾が不明な場合は止まり、実物と成果を確認する。自動再試行や旧指示の再送はしない。
+Linux ホストの全プロセスが見える `/proc` と `/usr/bin/python3`（3.7 以上）が必要。`state` と `relaunch` は `server.status` の PID がホストの `/proc` で rex と確認できなければ停止と判断しない。記録した起動プロセスがまだ生きていれば戻さない。旧 block が残る場合はそのシェルの所属と、Rex 起動前から同じ block に残るプロセスが無いことも調べる。空のシェルだけを閉じる。旧 block が消えていればその検査と閉鎖は省く。どちらも同じ session の新 block で、同じ保存先から `--continue` する。旧起動と未確認の指示は役の `previous.*` に退避する。別の前景、検査不能、起動や着弾が不明な場合は止まり、実物と成果を確認する。自動再試行や旧指示の再送はしない。
 
 **Rex 自身の自動再開は前提にしない。** 運用者が再開ルールを試す場合の候補は `~/.config/rex/init.lua` の次の 1 行（スキルからは変更しない）。`rex config check` で pi の `--session-dir kept` を確認し、対象サーバーを照合してから `rex config reload` で反映する。ただし 1.0.1 の隔離実験では設定が受理されても `no_rule` で pi は再開されなかった。手動復旧にこの設定は不要。別の版や設定で pi が起動していたら二重に起動しない。
 

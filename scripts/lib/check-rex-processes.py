@@ -3,7 +3,6 @@
 import os
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
 
 
@@ -30,18 +29,48 @@ def check_ancestors(proc, comm, ppid, block_env):
     sys.exit(f"{error}: ancestor depth limit exceeded")
 
 
-timestamp, shell, block = sys.argv[1:]
-started = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-if started.tzinfo is None:
-    sys.exit("missing time zone in Rex start time")
+def start_ticks(proc):
+    # comm can contain spaces and ')'. Field 22 is starttime in clock ticks.
+    tail = (proc / "stat").read_bytes().rsplit(b")", 1)[1]
+    return int(tail.split()[19])
+
+
+def launch_alive(launch):
+    pid_file = launch / "pid"
+    pid = int(pid_file.read_text())
+    if pid <= 0:
+        sys.exit("invalid launch PID")
+    try:
+        ticks = start_ticks(Path("/proc") / str(pid))
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    try:
+        return ticks == int((launch / "starttime").read_text())
+    except FileNotFoundError:
+        # A legacy worker must have started before its launcher wrote the PID.
+        boot = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+        return boot + ticks / os.sysconf("SC_CLK_TCK") <= pid_file.stat().st_mtime
+
+
+# Never infer a dead worker from a private PID namespace. Rex's reported
+# started_at can even be later than the launch of a restored shell.
+server = Path("/proc") / str(int(sys.argv[1]))
+try:
+    if (server / "comm").read_bytes().strip() != b"rex" and Path(os.readlink(server / "exe")).name != "rex":
+        sys.exit("cannot inspect host processes: not the Rex server")
+    cutoff = start_ticks(server)
+except OSError:
+    sys.exit("cannot inspect host processes: Rex server not visible")
+
+if len(sys.argv) == 2:
+    sys.exit(0)
+if len(sys.argv) == 3:
+    print("alive" if launch_alive(Path(sys.argv[2])) else "stopped")
+    sys.exit(0)
+
+shell, block = sys.argv[2:]
 shell_visible = False
 block_env = os.fsencode("REX_BLOCK=" + block)
-
-# /proc/stat btime loses the fractional second, which can make a shell restored
-# immediately after startup look older than Rex. Use the boot clock instead.
-boot = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
-ticks = os.sysconf("SC_CLK_TCK")
-cutoff = started.timestamp()
 for proc in Path("/proc").iterdir():
     if not proc.name.isdecimal():
         continue
@@ -51,7 +80,7 @@ for proc in Path("/proc").iterdir():
         fields = tail.split()
         if fields[0] == b"Z":
             continue
-        if boot + int(fields[19]) / ticks >= cutoff:
+        if int(fields[19]) >= cutoff:
             # A PID namespace may hide every old process. Require a positive
             # witness from the host before treating the scan as complete.
             if proc.name == shell:

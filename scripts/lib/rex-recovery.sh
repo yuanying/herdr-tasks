@@ -27,20 +27,23 @@ configure_root() {
   mv -- "$tmp" "$settings"
 }
 
-# Compare Linux clock ticks, not wall time. Old launches recorded only a PID.
+# Every inspection, including the missing-block path, requires a visible Rex server.
+inspect_processes() {
+  local server
+  server="$(rex api call server.status | jq -er '.pid | numbers | select(. > 0 and floor == .)')" ||
+    fail 'cannot inspect host processes: unknown Rex PID'
+  /usr/bin/python3 -I "$here/lib/check-rex-processes.py" "$server" "$@" ||
+    fail 'old processes present or inspection failed'
+}
+
 launch_alive() {
-  local pid stat fields start
-  pid="$(<"$1/pid")" || fail 'missing launch PID'
-  [[ "$pid" =~ ^[1-9][0-9]*$ && -r /proc/self/stat ]] || fail 'invalid launch PID or missing procfs'
-  [[ -d "/proc/$pid" ]] || return 1
-  stat="$(<"/proc/$pid/stat")" || fail 'cannot inspect launch PID'
-  read -ra fields <<<"${stat##*) }"
-  [[ "${fields[19]:-}" =~ ^[0-9]+$ ]] || fail 'invalid process start time'
-  if [[ -f "$1/starttime" ]]; then
-    start="$(<"$1/starttime")"
-    [[ "$start" =~ ^[0-9]+$ ]] || fail 'invalid launch start time'
-    [[ "$start" == "${fields[19]}" ]] || return 1
-  fi
+  local result
+  result="$(inspect_processes "$1")" || fail 'cannot inspect worker launch'
+  case "$result" in
+    alive) return 0 ;;
+    stopped) return 1 ;;
+    *) fail 'unknown worker launch state' ;;
+  esac
 }
 
 prepare_relaunch() {
@@ -56,20 +59,20 @@ prepare_relaunch() {
 }
 
 relaunch_rex() {
-  local process shell foreground started archive item launch
+  local process shell foreground archive item launch
+  inspect_processes
   for launch in "$role/launched" "$role"/before-*/launched; do
     if [[ -f "$launch/pid" ]] && launch_alive "$launch"; then fail 'recorded worker PID still alive'; fi
   done
   if block_present; then
     process="$(block_call process)" || fail 'cannot inspect restored shell'
-    shell="$(jq -er 'select(has("last_exit") and .last_exit == null) | .child.pid' <<<"$process")"
+    shell="$(jq -er 'select(has("last_exit") and .last_exit == null) | .child.pid' <<<"$process")" ||
+      fail 'worker block has no live shell'
     foreground="$(jq -er '.foreground.pid' <<<"$process")"
     [[ "$shell" =~ ^[1-9][0-9]*$ && $(<"/proc/$shell/comm") =~ ^-?(zsh|bash)$ ]] || fail 'expected restored shell'
     [[ "$foreground" == "$shell" ]] || fail 'worker block is not an idle shell'
     grep -zFxq -- "REX_BLOCK=$block" "/proc/$shell/environ" || fail 'cannot verify worker shell on the host'
-    started="$(rex api call server.status | jq -er '.started_at | strings')" || fail 'unknown Rex start time'
-    /usr/bin/python3 -I "$here/lib/check-rex-processes.py" "$started" "$shell" "$block" ||
-      fail 'old processes present or inspection failed'
+    inspect_processes "$shell" "$block"
     [[ $(block_call process | jq -er '.foreground.pid') == "$shell" ]] || fail 'worker foreground changed'
     close_block >/dev/null
   fi

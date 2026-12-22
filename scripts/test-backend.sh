@@ -15,6 +15,11 @@ export WORKER=block:00000000-0000-7000-8000-000000000003
 export CONSOLE=block:00000000-0000-7000-8000-000000000004
 export NEW_SERVER=unix:///tmp/test-rex.sock
 
+# A local bash named rex stands in for the server in /proc.
+ln -s /bin/bash "$d/rex"
+exec 8> >(exec "$d/rex" -c 'read -r _')
+export SERVER_PID=$!
+
 # No real server, agent, delays or live task state is used by these tests.
 cat >"$d/bin/rex" <<'EOF'
 #!/usr/bin/env bash
@@ -38,12 +43,10 @@ case "$1 $2" in
     fi
     case "$3" in
       server.status)
-        if [[ -e "$FIXTURE/unreachable" ]]; then exit 4; fi
-        if [[ -e "$FIXTURE/restarted" ]]; then
-          jq -cn --arg start "${STARTED_AT:-2000-01-01T00:00:00Z}" '{instance_id:"second-server",started_at:$start}'
-        else
-          echo '{"instance_id":"first-server","started_at":"1999-01-01T00:00:00Z"}'
-        fi ;;
+        instance=first-server
+        [[ ! -e "$FIXTURE/restarted" ]] || instance=second-server
+        jq -cn --argjson pid "$SERVER_PID" --arg instance "$instance" \
+          '{pid:$pid,instance_id:$instance,started_at:"2099-01-01T00:00:00Z"}' ;;
       server.version) jq -cn --arg version "${VERSION:-1.0.1}" --argjson rev "${REV:-31}" '{rex_version:$version,api_revision:$rev}' ;;
       *) exit 91 ;;
     esac ;;
@@ -75,12 +78,14 @@ case "$1 $2" in
     jq -cn --arg worker "$WORKER" '{block_ids:[$worker]}' ;;
   'block ls')
     if [[ "$3" == -A ]]; then
-      [[ -e "$FIXTURE/wrong-endpoint" ]] || printf '%s\n' "$ROOT" "$CONSOLE"
+      [[ -e "$FIXTURE/wrong-endpoint" ]] && exit 0
+      [[ -e "$FIXTURE/no-root" ]] || echo "$ROOT"
+      echo "$CONSOLE"
       [[ -e "$FIXTURE/absent" ]] || echo "$WORKER"
       exit 0
     fi
     [[ "$3 $4" == "-s $SESSION" ]] || exit 93
-    printf '%s\n' "$ROOT"
+    [[ ! -e "$FIXTURE/no-root" ]] && printf '%s\n' "$ROOT"
     [[ ! -e "$FIXTURE/moved" && ! -e "$FIXTURE/absent" ]] && echo "$WORKER"
     [[ -z "${REPLACEMENT:-}" ]] || echo "$REPLACEMENT"
     exit 0 ;;
@@ -92,6 +97,8 @@ case "$1 $2" in
     if [[ "$6" == "$ROOT" ]]; then
       if [[ "$7" == process ]]; then
         jq -cn --arg cwd "$FIXTURE/recovery" --arg app "${APP:-pi}" '{child:{pid:40},foreground:{pid:42,cwd:$cwd,argv0:$app},last_exit:null}'
+      elif [[ "$7" == program_resume_records ]]; then
+        jq -cn --arg dir "${RECEIPTS:-/elsewhere}" '{records:[{program:"pi",owner:{pid:42},command:["pi","--session-dir",$dir,"--session","id"]}]}'
       else
         echo '{"records":[{"app":"pi","state":"idle","owner":{"pid":42}}]}'
       fi
@@ -167,6 +174,7 @@ printf '%s\n' '──────' '' ' Auto mode permission ask' ' Rule: Bash(g
   ' ↑↓ navigate  enter select  esc cancel' '' '──────' >"$d/permission"
 cp "$d/permission" "$d/dialog"
 REX_BLOCK="$CONSOLE" reject bash "$backend" answer "$d/task" work-test 'Auto mode permission ask' 'No'
+grep -Fq 'recorded root block' "$d/rejected"
 bash "$backend" answer "$d/task" work-test 'Auto mode permission ask' 'No'
 [[ "$(tail -n 1 "$d/writes")" == '{"data":"kkj\r"}' ]]
 
@@ -241,8 +249,12 @@ reject bash "$backend" stop "$d/supervisor"
 [[ ! -e "$d/stopped" ]]
 export REX_BLOCK="$CONSOLE"
 
-# Even a successful stop does not authorize a new start until the operator checks old processes.
+# A missing root must not prevent an outside console from stopping the session.
+touch "$d/no-root"
+bash "$backend" check "$d/supervisor"
 bash "$backend" stop "$d/supervisor"
+rm "$d/no-root"
+# Even a successful stop does not authorize a new start until the operator checks old processes.
 reject bash "$backend" claim "$d/supervisor"
 bash "$backend" retire "$d/supervisor" --verified-stopped
 bash "$backend" claim "$d/supervisor"
@@ -350,8 +362,9 @@ fi
 /usr/bin/python3 -I "${backend%/*}/test-rex-processes.py"
 
 t="$d/recovery"
-exec 9> >(REX_BLOCK="$WORKER" exec bash -c 'read -r _')
-export SHELL_PID=$!
+# This old shell must predate the replacement server; its pipe closes after the rejection test.
+exec 7> >(REX_BLOCK="$WORKER" exec bash -c 'read -r _')
+old_shell=$!
 mkdir "$t"
 # A server upgrade must not prevent a fresh claim either.
 VERSION=1.1.0 REV=32 bash "$backend" claim "$t"
@@ -359,8 +372,18 @@ bash "$backend" start "$t" coord-test
 mkdir -p "$t/worktrees/test"
 # A restored root needs no recorded launch PID; a stale pi status cannot authorize input to another agent.
 touch "$d/restarted"
+exec 8> >(exec "$d/rex" -c 'read -r _' 7>&- 8>&-)
+export SERVER_PID=$!
+exec 9> >(REX_BLOCK="$WORKER" exec bash -c 'read -r _' 7>&-)
+export SHELL_PID=$!
 [[ $(bash "$backend" state "$t" coord-test) == idle ]]
-REX_BLOCK="$CONSOLE" DEST="$ROOT" RECEIPTS="$(jq -r .sessionDir "$t/.pi/settings.json")" \
+# A project setting cannot authorize a send if the foreground pi reports a different directory.
+REX_BLOCK="$CONSOLE" reject bash "$backend" prompt "$t" coord-test 'wrong destination'
+grep -Fq 'cannot verify root pi receipt directory' "$d/rejected"
+# Older roots use an explicit --session-dir without project settings.
+receipts=$(jq -r .sessionDir "$t/.pi/settings.json")
+rm "$t/.pi/settings.json"
+REX_BLOCK="$CONSOLE" DEST="$ROOT" RECEIPTS="$receipts" \
   bash "$backend" prompt "$t" coord-test 'manual pi receives a message'
 [[ $(APP=zsh bash "$backend" state "$t" coord-test) == stopped ]]
 export APP=codex
@@ -370,36 +393,68 @@ grep -Fq 'no input sent' "$d/rejected"
 
 # Only the recorded root can manage workers, even when it is no longer pi.
 REX_BLOCK="$CONSOLE" reject bash "$backend" spawn "$t" work-test "$t/worktrees/test"
+grep -Fq 'recorded root block' "$d/rejected"
 bash "$backend" spawn "$t" work-test "$t/worktrees/test" --role review-of-astra --thinking high
 old_dir=$(<"$d/session-dir")
 role=${old_dir%/*}
 rm "$d/closed"
-[[ $(bash "$backend" state "$t" work-test) == idle ]]
-reject bash "$backend" relaunch "$t" work-test
 
+# A real launcher records the same start tick as the foreground process after exec.
+mv "$role/launched" "$d/fake-launch"
+coproc LIVE {
+  cd "$t/worktrees/test"
+  exec bash "${backend%/*}/lib/rex-pi.sh" "$role" "$PWD" bash -c 'echo $$; read -r _'
+}
+read -r live_pid <&"${LIVE[0]}"
+[[ $(TEST_PID="$live_pid" bash "$backend" state "$t" work-test) == idle ]]
+echo done >&"${LIVE[1]}"
+wait "$live_pid"
+rm -r "$role/launched"
+mv "$d/fake-launch" "$role/launched"
+
+# A visible non-Rex process is not proof of host visibility.
+SERVER_PID=$$ reject bash "$backend" state "$t" work-test
+grep -Fq 'cannot inspect host processes' "$d/rejected"
+reject bash "$backend" relaunch "$t" work-test
+grep -Fq 'only stopped workers' "$d/rejected"
+
+# A missing /proc PID must not override Rex reporting a live foreground worker.
+echo 99999998 >"$role/launched/pid"
+TEST_PID=99999998 reject bash "$backend" state "$t" work-test
+grep -Fq 'worker block is not an idle shell' "$d/rejected"
+echo "$TEST_PID" >"$role/launched/pid"
+touch "$d/restored"
 # A PID reused by another process is not a live worker.
 echo 999999999999999 >"$role/launched/starttime"
 [[ $(bash "$backend" state "$t" work-test) == stopped ]]
 rm "$role/launched/starttime"
+# For older launches a process newer than the PID record cannot be the worker.
+touch -d @1 "$role/launched/pid"
+[[ $(bash "$backend" state "$t" work-test) == stopped ]]
 # Legacy launches without a timestamp still detect dead PIDs.
 echo 99999999 >"$role/launched/pid"
-touch "$d/restored"
 export REPLACEMENT=block:00000000-0000-7000-8000-000000000005
 [[ $(bash "$backend" state "$t" work-test) == stopped ]]
 # A different foreground pi must not be mistaken for a stopped worker.
 touch "$d/other-pi"
 reject bash "$backend" state "$t" work-test
+grep -Fq 'worker block is not an idle shell' "$d/rejected"
 rm "$d/other-pi"
 REX_BLOCK="$CONSOLE" reject bash "$backend" relaunch "$t" work-test
+grep -Fq 'recorded root block' "$d/rejected"
 # Never replace a block claimed by a second role.
 mkdir "$role/../work-duplicate"
 cp "$role/block" "$role/../work-duplicate/block"
 reject bash "$backend" relaunch "$t" work-test
+grep -Fq 'ambiguous recorded block' "$d/rejected"
 rm "$role/../work-duplicate/block"
 rmdir "$role/../work-duplicate"
 
-STARTED_AT=2099-01-01T00:00:00Z reject bash "$backend" relaunch "$t" work-test
+# A restored shell is not enough if an older process still belongs to the same block.
+reject bash "$backend" relaunch "$t" work-test
 grep -Fq 'predates Rex' "$d/rejected"
+exec 7>&-
+wait "$old_shell" || true
 
 # A shell PID from a different block must never authorize a close.
 SHELL_PID="$$" reject bash "$backend" relaunch "$t" work-test
@@ -422,8 +477,11 @@ expect_model claude-bridge/claude-opus-5-5
 grep -Fxq high "$d/worker-argv"
 [[ $(bash "$backend" state "$t" work-test) == idle ]]
 reject bash "$backend" relaunch "$t" work-test
+grep -Fq 'only stopped workers' "$d/rejected"
 # A previous recovery may have archived the launch and left an awaiting marker.
-mv "$role/launched" "$role/before-original"
+mkdir "$role/before-original"
+mv "$role/launched" "$role/before-original/"
+touch -d @1 "$role/before-original/launched/pid"
 echo old >"$role/awaiting-relaunch"
 [[ $(bash "$backend" state "$t" work-test) == stopped ]]
 
@@ -431,8 +489,12 @@ echo old >"$role/awaiting-relaunch"
 echo "$WORKER" >"$role/block"
 touch "$d/moved"
 reject bash "$backend" relaunch "$t" work-test
+grep -Fq 'block membership uncertain' "$d/rejected"
 rm "$d/moved" "$d/closed"
 touch "$d/absent"
+# A missing block must not permit relaunch from a private PID namespace.
+SERVER_PID=99999998 reject bash "$backend" relaunch "$t" work-test
+grep -Fq 'cannot inspect host processes' "$d/rejected"
 bash "$backend" relaunch "$t" work-test --thinking low
 [[ ! -e "$d/closed" ]]
 grep -Fxq low "$d/worker-argv"

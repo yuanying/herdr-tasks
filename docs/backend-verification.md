@@ -16,7 +16,8 @@ Linux 上の Rex 1.0.1 / API revision 31 の既存ログと稼働中の端末を
 - サーバーログでは 02:58:19 UTC に `restored saved sessions sessions=5 … clean_shutdown=true`、03:00:29 に `restored saved sessions sessions=3 … clean_shutdown=false`。いずれも `terminal: not replaying creation options on restore dropped="[shell command path_prepend]"`。作成時の `--shell=none` と起動コマンドは再実行されない。
 - `terminal: resuming saved program program=pi rule=pi shell=zsh` の例もあったが、管理 pi は `program resume record not trusted … program=pi … reason=no_rule`。`program_resume_records` で管理 pi が報告する `--session-dir` は `rex config check` の組み込み pi ルールに無かった。設定を追加した隔離実験の結果は以下のとおり。
 - penelope の session と root block の完全 ID は再起動前の記録と一致した。一方、記録した pi は PID 66018。復元後の `block call … process` では child は 03:00:29 起動の zsh（PID 600）、前景は 03:00:43 起動の pi（PID 2980）。後者の会話は通常の pi 保存先に新規作成され、管理用の会話は 02:54:03 以降更新されていない。ホスト自体は再起動していない。
-- 管理 pi（PID 20092）の `/proc/<pid>/cmdline` は `pi` だけになり、`/proc/<pid>/environ` には `REX_BLOCK` が残っていた。復元後のシェルも同じ値を持つため、プロセスの開始時刻と `server.status.started_at` を秒単位で比較する。同じ秒内の前後やホスト時計の変更は判別できない。`started_at` がサーバープロセスの起動時刻か復元完了時刻かは未確認で、後者なら先に起動した復元 zsh を旧プロセスと判定して復旧を拒否する場合がある。疑わしければ運用者が停止を確認して稼働枠を作り直す。
+- 管理 pi（PID 20092）の `/proc/<pid>/cmdline` は `pi` だけになり、`/proc/<pid>/environ` には `REX_BLOCK` が残っていた。復元後のシェルも同じ値を持つため、所属だけでは新旧を区別できない。
+- 2026-12-22 に coordinator がホストで再確認した。Rex の `server.status` は PID 568、`started_at` は `03:00:29.510082393 UTC`。一方、`/proc/<pid>/stat` の starttime を CLOCK_BOOTTIME 基準で換算すると、サーバープロセスは 03:00:29.4747、復元 zsh の PID 600 は 03:00:29.5047、PID 605・608 は 03:00:29.5147 だった。**復元 zsh の一つは `started_at` より早い**。そこで、ホストで報告された PID のプロセスが rex であることを確認し、その starttime より前に起動したプロセスだけを旧プロセスとする。比較は時計の換算を挟まず同じ起動からの clock tick で行う。同一 tick 内の前後は区別できない。
 
 - penelope の復元後に `readopt --check` を実行すると、Rex より前の 03:00:24 に起動した `devbox-proxyd`（同じ UID 501）で検査が止まった。capability 付きで non-dumpable のため、`/proc/403/environ` は root 所有（`-r--------`）で読めなかった。制御端末のないプロセスだけを除外しても、次に `sudo`（PID 462）で止まった。
 
@@ -52,7 +53,7 @@ devbox コンテナでは 03:00:13 起動の PID 1（`/bin/bash /bin/entrypoint.
 - 専用サーバーだけを SIGTERM で停止し、同じ state-dir で再起動。復元した block は child・前景とも zsh（PID 112151）。そこで **`pi --continue`** を実行すると、child は zsh のまま、前景が pi（PID 112513、`argv0: pi`）になった。再開記録の保存先と UUID は停止前と一致した。
 - 復帰後に別の入力を送信。指定先の JSONL は 1 ファイルで、ヘッダーの ID は上記 UUID、停止前の user メッセージと復帰後の user メッセージの両方が入っていた。専用サーバーを止め、一時環境を削除した。
 
-復元された root からの worker の `relaunch`と上位版の受け入れは `scripts/test-backend.sh` の偽 Rex で確認した。実機での再起動を伴う通し検証や上位版の実測ではない。
+復元された root からの worker の `relaunch` と上位版の受け入れは `scripts/test-backend.sh` の偽 Rex で確認した。実機での再起動を伴う通し検証や上位版の実測ではない。
 
 ## Rex での poteto-mode の実測（2026-12-21）
 
