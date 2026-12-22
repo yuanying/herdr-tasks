@@ -31,6 +31,8 @@ pwd
 
 現在の backend の同一ホスト・同一サーバーだけが監督対象である。Rex は [運用手順](docs/backends.md#supervisor)を使い、別 backend のタスクには接続・介入しない。
 
+supervisor **自身の稼働枠**で `Rex instance or runtime changed` と断られたら、運用者と再起動・復元を確認し、自分の root block から [停止と再開](docs/backends.md#停止と再開)の `"$B" readopt "$SUPERVISOR_DIR"` を試す。各タスクの付け替えはその coordinator に任せる。自動で `retire` / `claim` しない。
+
 **あなたの cwd は supervisor ディレクトリである**（推奨は `~/.local/state/herdr-supervisor/`）。
 タスクディレクトリの親（`~/.local/state/herdr-tasks/`）の中ではない。中に置くと、
 一覧を作るときに supervisor 自身がタスクとして混ざる。

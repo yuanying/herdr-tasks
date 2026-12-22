@@ -187,6 +187,10 @@ start_rex() {
   local name="$1" cwd="$2" model="$3" pi created
   pi="$(command -v pi)" || fail 'pi not found on PATH'
   [[ "$pi" == /* ]] || fail 'pi must be an executable path on the Rex server'
+  if [[ "$op" == start ]]; then
+    role_path "$name"
+    configure_root
+  fi
   if [[ "$op" != relaunch ]]; then
     reserve "$name" "$cwd"
     mkdir -- "$role/sessions"
@@ -196,7 +200,9 @@ start_rex() {
   launcher+=("$pi" --model "$model")
   if [[ -n "$thinking" ]]; then launcher+=(--thinking "$thinking"); fi
   if [[ "$op" == relaunch ]]; then launcher+=(--continue); fi
-  launcher+=(--session-dir "$role/sessions")
+  if [[ "$op" == spawn || ( "$op" == relaunch && "$name" != "$root" ) ]]; then
+    launcher+=(--session-dir "$role/sessions")
+  fi
   if [[ "$op" == relaunch ]]; then relaunch_rex; fi
   local command=(--env "HERDR_TASKS_REX_ENDPOINT=$endpoint" -- "${launcher[@]}")
   verify_instance

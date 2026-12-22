@@ -86,10 +86,12 @@ case "$1 $2" in
   'block call')
     [[ "$3 $4 $5" == "-s $SESSION -b" && ( "$6" == "$WORKER" || "$6" == "$ROOT" || "$6" == "${REPLACEMENT:-}" ) ]] || exit 94
     if [[ -e "$FIXTURE/restarted" && "$6" == "$ROOT" ]]; then
-      pid=${CALLER:-$SHELL_PID}
+      pid=${CALLER:-${SHELL_PID:-42}}
       [[ ! -f "$FIXTURE/pi-pid" ]] || pid=$(<"$FIXTURE/pi-pid")
       if [[ "$7" == process ]]; then
-        jq -cn --arg cwd "$FIXTURE/recovery" --argjson shell "$SHELL_PID" --argjson pid "$pid" '{child:{pid:$shell},foreground:{pid:$pid,cwd:$cwd},last_exit:null}'
+        jq -cn --arg cwd "${ROOT_CWD:-$FIXTURE/recovery}" --argjson shell "${ROOT_SHELL:-${SHELL_PID:-42}}" --argjson pid "$pid" '{child:{pid:$shell},foreground:{pid:$pid,cwd:$cwd,argv0:"pi"},last_exit:null}'
+      elif [[ "$7" == program_resume_records ]]; then
+        if [[ -e "$FIXTURE/record" ]]; then jq -c '{records:[.]}' "$FIXTURE/record"; else echo '{"records":[]}'; fi
       else
         jq -cn --argjson pid "$pid" '{records:[{app:"pi",state:"idle",owner:{pid:$pid}}]}'
       fi
@@ -136,7 +138,13 @@ reject bash "$backend" start "$d/task" coord-test
 [[ ! -e "$d/new" ]]
 bash "$backend" retire "$d/task" --verified-stopped
 bash "$backend" claim "$d/task" --verified-stopped
+# Plain pi --continue and the root launcher must resolve the same isolated directory.
+mkdir "$d/task/.pi"
+printf '%s\n' '{"theme":"dark"}' >"$d/task/.pi/settings.json"
 bash "$backend" start "$d/task" coord-test
+root_dir=$(jq -er 'select(.theme == "dark") | .sessionDir' "$d/task/.pi/settings.json")
+[[ -d "$root_dir" && "$root_dir" == "$d/task/"*/agents/coord-test/sessions ]]
+if grep -Fq -- --session-dir "$d/new"; then exit 1; fi
 [[ "$(grep -c '^' "$d/new")" == 1 ]]
 [[ "$(<"$d/task/TASK.md")" == 'existing task record' ]]
 
@@ -329,6 +337,13 @@ bash "$backend" close-worker "$t" "$seat"
 reject bash "$backend" spawn "$t" "$seat" "$dir" --agent pi --model demo/seat
 grep -Fq 'agent already reserved' "$d/rejected"
 
+# Never redirect an existing project to a different conversation directory.
+mkdir -p "$d/conflict/.pi"
+printf '%s\n' '{"sessionDir":"/other"}' >"$d/conflict/.pi/settings.json"
+bash "$backend" claim "$d/conflict"
+reject bash "$backend" start "$d/conflict" coord-conflict
+jq -e '.sessionDir == "/other"' "$d/conflict/.pi/settings.json" >/dev/null
+
 if [[ $(uname -s) != Linux ]]; then
   echo 'backend tests passed (Linux /proc recovery tests skipped)'
   exit 0
@@ -393,4 +408,42 @@ bash "$backend" relaunch "$t" work-test | jq -e --arg id "$REPLACEMENT" '.block_
 grep -Fxq -- --continue "$d/worker-argv"
 [[ $(bash "$backend" state "$t" work-test) == idle ]]
 reject bash "$backend" relaunch "$t" work-test
+
+# Only the foreground pi reporting the root's actual conversation can be adopted.
+# A missing record or a matching UUID reported from a different directory is not proof.
+uuid=01a29c23-a0bc-74a8-8a7f-995034e97c8c
+for scenario in missing wrong-dir unknown-session continued; do
+  rm -f "$d/restarted" "$d/record"
+  export ROOT_CWD="$d/$scenario" ROOT_SHELL=1
+  t=$ROOT_CWD
+  mkdir "$t"
+  bash "$backend" claim "$t"
+  bash "$backend" start "$t" coord-test
+  dir=$(jq -er .sessionDir "$t/.pi/settings.json")
+  printf '{"type":"session","id":"%s"}\n' "$uuid" >"$dir/history_$uuid.jsonl"
+  echo $$ >"$d/pi-pid"
+  if [[ $scenario == continued ]]; then
+    mkdir -p "$t/worktrees/test"
+    bash "$backend" spawn "$t" work-test "$t/worktrees/test"
+    rm "$t/.pi/settings.json" # Simulate a task created before project settings.
+  fi
+  if [[ $scenario == unknown-session ]]; then
+    jq -cn --argjson pid "$$" '{owner:{pid:$pid},program:"pi",command:["pi","--session","00000000-0000-7000-8000-000000000001"]}' >"$d/record"
+  elif [[ $scenario != missing ]]; then
+    reported=$dir
+    if [[ $scenario == wrong-dir ]]; then reported=/other; fi
+    jq -cn --argjson pid "$$" --arg dir "$reported" --arg id "$uuid" \
+      '{owner:{pid:$pid},program:"pi",command:["pi","--session-dir",$dir,"--session",$id]}' >"$d/record"
+  fi
+  touch "$d/restarted"
+  bash "$backend" readopt "$t"
+  if [[ $scenario == continued ]]; then
+    [[ $(bash "$backend" state "$t" coord-test) == idle ]]
+    [[ $(jq -er .sessionDir "$t/.pi/settings.json") == "$dir" ]]
+    bash "$backend" relaunch "$t" work-test
+  else
+    reject bash "$backend" state "$t" coord-test
+    grep -Fq 'awaiting relaunch' "$d/rejected"
+  fi
+done
 printf '%s\n' 'backend tests passed'

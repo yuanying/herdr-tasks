@@ -28,6 +28,8 @@ B="<スキルへの絶対パス>/scripts/backend.sh"  # 実行時は展開した
 
 [バックエンドの運用](docs/backends.md)に従う。管理下なら `"$B" check "$PWD"` と `"$B" session "$PWD"` で稼働枠を照合する。herdr では `HERDR_WORKSPACE_ID`、Rex では保存した session ID がタスク全体の唯一の実体である。過去の ID や別バックエンドの ID は使わない。
 
+Rex で `Rex instance or runtime changed` と断られたら、サーバー再起動の可能性がある。運用者と復元された root block・会話を照合し、[停止と再開](docs/backends.md#停止と再開)に従って自分の block から `"$B" readopt "$TASK_DIR"` を試す。自分が引き取られたら未完の役だけを `relaunch` し、記録の確認を促す。照合不能なら止まり、自動で `retire` / `claim` しない。
+
 **あなたの cwd はタスクディレクトリであり、対象リポジトリの作業ツリーではない**（→ ADR 0005）。
 そこに `AGENTS.md` が無ければ、この規約より前に作られたタスクディレクトリである。
 TASK.md の「実行環境」にあるスキルのパスから生成してから先へ進む。次のあなたが、

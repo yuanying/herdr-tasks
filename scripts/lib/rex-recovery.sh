@@ -1,4 +1,22 @@
 # Sourced by backend.sh. All changes run under the active claim's lock.
+# Plain pi --continue must find this root's conversation without launch flags.
+configure_root() {
+  local dir="$task/.pi" settings="$task/.pi/settings.json" data='{}' tmp
+  [[ ! -L "$dir" && ! -L "$settings" ]] || fail 'refusing symlinked pi settings'
+  if [[ -e "$settings" ]]; then
+    [[ -f "$settings" ]] || fail 'expected a pi settings file'
+    data="$(jq -se 'select(length == 1 and (.[0] | type == "object")) | .[0]' "$settings")" || fail 'invalid pi project settings'
+    if jq -e 'has("sessionDir")' <<<"$data" >/dev/null; then
+      jq -e --arg path "$role/sessions" '.sessionDir == $path' <<<"$data" >/dev/null || fail 'another pi sessionDir is configured; inspect before recovery'
+      return
+    fi
+  fi
+  mkdir -p -- "$dir"
+  tmp="$(mktemp "$dir/settings.XXXXXXXX")"
+  jq --arg path "$role/sessions" '.sessionDir = $path' <<<"$data" >"$tmp"
+  mv -- "$tmp" "$settings"
+}
+
 require_root_block() {
   root="$(<"$run/root-request")"
   load_block "$root"
@@ -8,8 +26,22 @@ require_root_block() {
   [[ $(grep -Fxc -- "$block" <<<"$blocks") == 1 ]] || fail 'recorded root block not uniquely restored'
 }
 
+# An OSC resume record identifies the conversation, not just the program.
+root_conversation() {
+  local pid="$1" id files
+  id="$(block_call program_resume_records | jq -er --arg pid "$pid" --arg dir "$role/sessions" '
+    [.records[] | select(.program == "pi" and (.owner.pid | tostring) == $pid)]
+    | select(length == 1) | .[0].command
+    | select(. == ["pi", "--session", .[-1]] or . == ["pi", "--session-dir", $dir, "--session", .[-1]])
+    | .[-1] | strings')" || return 1
+  valid_id session "session:$id" || return 1
+  files=("$role/sessions/"*"_$id.jsonl")
+  [[ ${#files[@]} == 1 && -f "${files[0]}" && ! -L "${files[0]}" ]] || return 1
+  jq -en --arg id "$id" 'input | .type == "session" and .id == $id' "${files[0]}" >/dev/null
+}
+
 readopt() {
-  local old server info started agent archive item seen=' '
+  local old server info started agent archive item seen=' ' process candidate='' adopted child
   require_run changed-instance
   old="$(<"$run/instance")"
   info="$(rex api call server.status)" || fail 'cannot identify Rex server'
@@ -25,9 +57,21 @@ readopt() {
     seen+="$block "
     [[ ! -e "$agent/before-$old" ]] || fail 'partial readoption; inspect before stopped recovery'
   done
-  /usr/bin/python3 -I "$here/lib/check-rex-processes.py" "$run/agents" "$started" ||
+  load_block "$root"
+  [[ $(<"$role/cwd") == "$task" && -d "$role/sessions" ]] || fail 'invalid root cwd or conversation directory'
+  process="$(block_call process)" || fail 'cannot inspect restored root'
+  if jq -e --arg cwd "$task" 'has("last_exit") and .last_exit == null and .foreground.cwd == $cwd
+      and .foreground.argv0 == "pi"' <<<"$process" >/dev/null; then
+    child="$(jq -r '.child.pid' <<<"$process")"
+    candidate="$(jq -r '.foreground.pid' <<<"$process")"
+    if [[ ! "$child" =~ ^[1-9][0-9]*$ || ! "$candidate" =~ ^[1-9][0-9]*$ ]] || ! root_conversation "$candidate"; then
+      candidate=''
+    fi
+  fi
+  adopted="$(/usr/bin/python3 -I "$here/lib/check-rex-processes.py" "$run/agents" "$started" "$candidate")" ||
     fail 'old processes present or inspection failed; perform stopped recovery'
   [[ $(instance) == "$server" ]] || fail 'Rex changed during recovery'
+  configure_root
   # Publish the instance last. Any partial archive prevents a blind retry.
   for agent in "$run"/agents/*; do
     archive="$agent/before-$old"
@@ -35,11 +79,18 @@ readopt() {
     for item in launched pending awaiting-relaunch; do
       if [[ -e "$agent/$item" ]]; then mv -- "$agent/$item" "$archive/"; fi
     done
-    printf '%s\n' "$server" >"$agent/awaiting-relaunch"
+    if [[ "$agent" == "$role" && -n "$adopted" ]]; then
+      mkdir -- "$agent/launched"
+      printf '%s\n' "$child" >"$agent/launched/shell"
+      printf '%s\n' "$adopted" >"$agent/launched/pid"
+    else
+      printf '%s\n' "$server" >"$agent/awaiting-relaunch"
+    fi
   done
   printf '%s %s -> %s\n' "$(date -u +%FT%TZ)" "$old" "$server" >>"$run/readopted"
   printf '%s\n' "$server" >"$run/next-instance"
   mv -- "$run/next-instance" "$run/instance"
+  if [[ -n "$adopted" ]]; then echo "$root adopted"; else echo "$root awaiting relaunch"; fi
 }
 
 prepare_relaunch() {
@@ -66,6 +117,8 @@ relaunch_rex() {
   [[ "$shell" =~ ^[1-9][0-9]*$ && $(<"/proc/$shell/comm") =~ ^-?(zsh|bash)$ ]] || fail 'expected restored shell'
   if [[ "$name" == "$root" ]]; then
     [[ "$shell" == "$PPID" && ( "$foreground" == "$$" || "$foreground" == "$shell" ) ]] || fail 'invoke directly from the restored root shell'
+    [[ "$cwd" == "$task" ]] || fail 'unexpected root cwd'
+    configure_root
     cd -P -- "$cwd"
     export HERDR_TASKS_REX_ENDPOINT="$endpoint"
     verify_instance

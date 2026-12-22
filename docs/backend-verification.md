@@ -27,6 +27,14 @@ Linux 上の Rex 1.0.1 / API revision 31 の既存ログと稼働中の端末を
 - 停止前：child と前景は同じ pi（PID 82826）。`program_resume_records` は `["pi","--session-dir","<専用ディレクトリ>","--session","<uuid>"]`、`chosen: true` だが `untrusted_reason: no_rule`。ログも `program resume record not trusted … reason=no_rule`。
 - 専用サーバーの PID に SIGTERM を送り終了を待ち、同じ設定・state-dir で再起動。ログは `clean_shutdown=true`。同じ session と block の child と前景はどちらも zsh（PID 83243）、再開記録は空。**管理 pi は自動再開されなかった**。原因は設定検査だけからは特定できない。専用サーバーを停止し、一時環境を削除した。
 
+### root の project 設定と pi --continue（2026-12-22）
+
+別の一時 HOME と専用 Rex 1.0.1 で、空の init.lua（組み込みルール）を使用した。cwd の `.pi/settings.json` に `sessionDir` の絶対パスだけを書き、`--shell=none` の Bash から `exec pi --model fixture/mock`。project trust の確認で **Do not trust** を選び、認証不要のダミー provider で短い入力を保存した。接続エラーを使った記録の確認であり、モデルの応答は検証していない。
+
+- PID 111586 の `program_resume_records` は `["pi","--session-dir","<設定した保存先>","--session","01a29c23-a0bc-74a8-8a7f-995034e97c8c"]`。起動引数には無い保存先も報告され、`--model` は無かった。`chosen: true`、`untrusted_reason: no_rule` で、**project 設定だけでは自動再開されない**。
+- 専用サーバーだけを SIGTERM で停止し、同じ state-dir で再起動。復元した block は child・前景とも zsh（PID 112151）。そこで **`pi --continue`** を実行すると、child は zsh のまま、前景が pi（PID 112513、`argv0: pi`）になった。再開記録の保存先と UUID は停止前と一致した。
+- 復帰後に別の入力を送信。指定先の JSONL は 1 ファイルで、ヘッダーの ID は上記 UUID、停止前の user メッセージと復帰後の user メッセージの両方が入っていた。専用サーバーを止め、一時環境を削除した。
+
 `readopt` と `relaunch` の一連の操作と上位版の受け入れは `scripts/test-backend.sh` の偽 Rex で確認した。実機での再起動を伴う通し検証や上位版の実測ではない。
 
 ## Rex での poteto-mode の実測（2026-12-21）

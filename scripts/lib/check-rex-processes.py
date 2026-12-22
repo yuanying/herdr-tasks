@@ -13,6 +13,7 @@ agents = Path(sys.argv[1])
 started = datetime.fromisoformat(sys.argv[2].replace("Z", "+00:00"))
 if started.tzinfo is None:
     sys.exit("missing time zone in Rex start time")
+candidate = sys.argv[3]
 blocks = set()
 pids = set()
 for role in agents.iterdir():
@@ -32,7 +33,11 @@ for proc in Path("/proc").iterdir():
     try:
         # comm can contain spaces and ')'. Field 22 is starttime in clock ticks.
         fields = (proc / "stat").read_bytes().rsplit(b")", 1)[1].split()
-        if fields[0] == b"Z" or boot + int(fields[19]) / ticks >= cutoff:
+        if fields[0] == b"Z":
+            continue
+        if boot + int(fields[19]) / ticks >= cutoff:
+            if proc.name == candidate:
+                print(candidate)
             continue
         if int(proc.name) in pids:
             sys.exit(f"recorded PID {proc.name} predates Rex")
