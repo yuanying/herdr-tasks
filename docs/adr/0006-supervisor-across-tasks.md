@@ -1,7 +1,7 @@
 # 0006. 全タスクを束ねる supervisor を置き、STATE.md に状態行を持たせる
 
 - Date: 2026-10-23
-- Status: Accepted
+- Status: Accepted（端末の操作・状態照合と supervisor の端末ラベルは [ADR 0013](0013-rex-only.md) が改めている）
 
 ## Context
 

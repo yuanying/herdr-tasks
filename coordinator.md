@@ -64,8 +64,8 @@ ls worktrees/ 2>/dev/null
 `worktrees/` に実体があれば、それぞれで branch と作業状態を確認する。
 
 ```bash
-git -C worktrees/<リポジトリ名> status -sb
-git -C worktrees/<リポジトリ名> log --oneline -5
+git -C worktrees/<ブランチ名> status -sb
+git -C worktrees/<ブランチ名> log --oneline -5
 ```
 
 `STATE.md` の状態表に行が無く、`worktrees/` に実体がなく、このタスクの worker agent も
@@ -303,7 +303,7 @@ mkdir -p "$TASK_DIR/worktrees"
 - worker の worktree は `$TASK_DIR/worktrees/` の下に作る。タスクディレクトリの `AGENTS.md` /
   `CLAUDE.md` が親として読み込まれ、セッションを失った worker が自分で `worker.md` と
   指示ファイルへ戻れる（→ ADR 0005）。**対象リポジトリの中にこれらを置いてはならない。**
-- 同名リポジトリは worktree path と window ラベルが衝突しないよう owner などを加える。
+- ブランチ名が衝突するときは `SKILL.md` に従いリポジトリ名を前に足し、そのブランチ名から worktree のパスと worker 名を決める。
 - 再開時に worktree が既に存在する場合は、パス・branch・対象 repository が一致することを
   確認して再利用する。branch だけが既に存在する場合は、その履歴がタスクの意図と一致することを
   確認して `-b` なしで worktree に追加する。重複作成や既存 branch の上書きはしない。

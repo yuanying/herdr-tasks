@@ -15,7 +15,7 @@ herdr-tasks は herdr と Rex の両方でタスクを起動できるように�
 - 両スキルの端末操作を Rex に限定する。herdr の検出、稼働枠の管理、直接の起動・送信・回答、
   バックエンド間の切替を廃止する。既存の herdr のタスクや稼働枠は引き継がない。
 - タスクごとに一つの session を作り、coordinator と各 worker を別の window に置く。
-  supervisor は独立した session で同じサーバーのタスクだけを監督する。
+  supervisor はラベル `supervisor` の独立した session で同じサーバーのタスクだけを監督する。
 - 誤った端末からの操作を防ぐため、起動元が Rex terminal か確認する入口（`detect`）を残す。
   これは送信や停止の許可ではない。稼働枠（実行環境と役ごとの端末を結び付ける記録）で
   サーバーと対象の完全 ID を照合できなければ操作しない。起動・受領が不明なら自動再試行しない。
@@ -51,6 +51,6 @@ herdr-tasks は herdr と Rex の両方でタスクを起動できるように�
 
 ## References
 
-- 運用者の決定記録 `rex-server-restart-readopt/notes/workers/work-remove-herdr.md`「背景」「担当範囲」（2026-12-22 確認）。
+- 運用者の決定を記録した [PR #16「変更と理由」](https://github.com/yuanying/herdr-tasks/pull/16)（2026-12-22 確認）。
 - 変更前の `b1a0fc4` の `scripts/backend.sh`（detect、claim、prompt、answer）と `docs/backends.md`「停止と再開」（2026-12-22 確認）。
 - [Rex の運用](../backends.md)「前提」、[herdr-tasks](../../SKILL.md)「命名規則」、[herdr-supervisor](../../skills/herdr-supervisor/SKILL.md)「前提条件」、[coordinator 手順書](../../coordinator.md)「対話 worker を起動する」。維持する名前には `herdr-tasks`、`herdr-supervisor`、`~/bin/herdr-task-worktree`、`HERDR_TASKS_REX_ENDPOINT` を含む（2026-12-22 確認）。

@@ -35,7 +35,6 @@ worker がダイアログで止まっている時間が短くなり、ユーザ�
 ## Related ADRs
 
 - Related: [ADR-0013 端末のバックエンドを Rex に限定する](0013-rex-only.md) — 回答方針は維持し、送信先は Rex のみにする。
-
 - Related: [ADR-0001 herdr-tasks スキルのアーキテクチャ](0001-herdr-tasks-skill-architecture.md) — worker の承認待ちを coordinator がまず自力で対処する方針を、ダイアログに答える形で具体化する。
 - Related: [ADR-0007 poteto-mode の実行方針をタスク単位で選ぶ](0007-opt-in-poteto-mode.md) — poteto-mode が有効なタスクでは push の許可を coordinator に委ねる。
 - Related: [ADR-0008 停止したタスクを別のターミナルバックエンドで復旧する](0008-recover-tasks-between-terminal-backends.md) — herdr と Rex のどちらでも同じ方針で答える。

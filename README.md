@@ -22,7 +22,7 @@ task session
   ├─ worker window (リポジトリ A の worktree)
   └─ worker window (リポジトリ B の worktree)
 
-herdr-supervisor session (全体で 1 つ)
+supervisor session (全体で 1 つ)
   └─ supervisor root window (supervisor ディレクトリ)
        │  聞かれたときだけ全タスクを読む。取り次ぎ・立て直しはユーザー確認後
        ├─▶ task session A の coordinator

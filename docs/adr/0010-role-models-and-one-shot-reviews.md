@@ -33,7 +33,6 @@ Rex の起動処理は、coordinator、実装 worker、supervisor を同じ pi �
 ## Related ADRs
 
 - Related: [ADR-0013 端末のバックエンドを Rex に限定する](0013-rex-only.md) — 対話は Rex の pi に限定する。
-
 - Related: [ADR-0007 poteto-mode の実行方針をタスク単位で選ぶ](0007-opt-in-poteto-mode.md) — poteto-mode 固有のモデル・委譲の規則は変えない。
 - Related: [ADR-0008 停止したタスクを別のターミナルバックエンドで復旧する](0008-recover-tasks-between-terminal-backends.md) — 対話の安全装置と停止後の復旧は変えない。
 - Related: [ADR-0009 worker の許可ダイアログには coordinator が答える](0009-coordinator-answers-worker-dialogs.md) — pi のダイアログ対応の範囲は変えない。

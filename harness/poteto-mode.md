@@ -19,7 +19,7 @@
   ほかの線引きは同節のまま変えない。
 - **要判断の記録は herdr-tasks。** 人の判断を待つときは coordinator が `coordinator.md` の
   「監視とエスカレーション」に従い、`STATE.md` の該当行、1 行目の状態行と「未解決の要判断」を
-  更新し、画面 で伝える。worker は先に coordinator に届ける。手順書の「自力での解消を
+  更新し、画面で伝える。worker は先に coordinator に届ける。手順書の「自力での解消を
   2 回」の規定を別の承認条件にしない。実行不能な手順を成功扱いせず、作業結果に理由を残す。
 - **プレイブックを回すのは依頼を受け取ったセッション。** coordinator はプレイブックを選び、
   判断・分担・検証を行うが、対象リポジトリは編集しない。実装・テスト・PR 作成を要する手順は
@@ -54,7 +54,7 @@ PR 担当 worker には `spawn` の kickoff 1 行目に続けて、`coordinator.
 | **send** | 変更は先に指示ファイルか brief に残し、`prompt TASK_DIR NAME MESSAGE`。所属・前景 PID・cwd・OSC が照合でき、`idle` / `done` の場合だけ送る。着弾は pi の JSONL 受領証で判定。不明なら保留し、再送しない。遅れて受領証が届いた場合のみ `ack TASK_DIR NAME` で保留を解く。 |
 | **wait** | 各席の着弾確認後に `wait TASK_DIR NAME` をバックグラウンドで実行。`state` / `read` にも同じ引数を渡せる。`blocked` には送らず、画面と許可範囲を確認して coordinator が `answer TASK_DIR NAME TITLE CHOICE` で対応する。`error` や停止を成功とせず、画面と成果物を確認する。 |
 | **close** | 回収後に `close-worker TASK_DIR NAME`。呼び出し元は閉じない。同じ稼働枠では閉じても予約名を再利用しない。停止確認後に、隔離した worktree を片付ける。 |
-| **isolate** | 下の coordinator が `~/bin/herdr-task-worktree --repo REPO --path TASK_DIR/worktrees/BRANCH --branch BRANCH --base SHA` で隔離する。書き込む補助席も起動 cwd は変えず、専用 worktree の絶対パスを brief に記す。 |
+| **isolate** | coordinator が `~/bin/herdr-task-worktree --repo REPO --path TASK_DIR/worktrees/BRANCH --branch BRANCH --base SHA` で隔離する。書き込む補助席も起動 cwd は変えず、専用 worktree の絶対パスを brief に記す。 |
 
 補助席は有効タスク限定。名前は `panel-demo-1` のように英小文字・数字の語をハイフンで結ぶ（接頭辞込みで最大 32 文字）。
 `SEAT_DIR` は **`$TASK_DIR/notes/poteto/<席の名前>` と実パスが一致するディレクトリ**を事前に作る。
@@ -86,7 +86,7 @@ PR 担当 worker と数える `worktrees/` には window / block を立てない
 
 座席ごとの結果ファイルを先に指定する（例: `$TASK_DIR/notes/poteto/<run-id>/<seat>.md`）。
 全席に同じ入力を渡す場合も、出力は共有しない。席は結果を指定ファイルに書き、最終応答で絶対パスを返す。
-起動元がファイルの内容を読み、プレイブックが求める再検証と取りまとめを行う。画面 だけに長い結果を残さない。
+起動元がファイルの内容を読み、プレイブックが求める再検証と取りまとめを行う。画面だけに長い結果を残さない。
 
 ### モデルと effort
 

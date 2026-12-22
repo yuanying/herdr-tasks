@@ -2,7 +2,8 @@
 
 - Date: 2026-08-19
 - Status: Accepted（coordinator の cwd に関する決定は
-  [ADR 0005](0005-task-directory-entry-point.md) が改めている）
+  [ADR 0005](0005-task-directory-entry-point.md)、workspace と tab による配置は
+  [ADR 0013](0013-rex-only.md) が改めている）
 
 ## Context
 
