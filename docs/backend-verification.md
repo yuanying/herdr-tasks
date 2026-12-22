@@ -16,7 +16,7 @@ Linux 上の Rex 1.0.1 / API revision 31 の既存ログと稼働中の端末を
 - サーバーログでは 02:58:19 UTC に `restored saved sessions sessions=5 … clean_shutdown=true`、03:00:29 に `restored saved sessions sessions=3 … clean_shutdown=false`。いずれも `terminal: not replaying creation options on restore dropped="[shell command path_prepend]"`。作成時の `--shell=none` と起動コマンドは再実行されない。
 - `terminal: resuming saved program program=pi rule=pi shell=zsh` の例もあったが、管理 pi は `program resume record not trusted … program=pi … reason=no_rule`。`program_resume_records` で管理 pi が報告する `--session-dir` は `rex config check` の組み込み pi ルールに無かった。設定を追加した隔離実験の結果は以下のとおり。
 - penelope の session と root block の完全 ID は再起動前の記録と一致した。一方、記録した pi は PID 66018。復元後の `block call … process` では child は 03:00:29 起動の zsh（PID 600）、前景は 03:00:43 起動の pi（PID 2980）。後者の会話は通常の pi 保存先に新規作成され、管理用の会話は 02:54:03 以降更新されていない。ホスト自体は再起動していない。
-- 管理 pi（PID 20092）の `/proc/<pid>/cmdline` は `pi` だけになり、`/proc/<pid>/environ` には `REX_BLOCK` が残っていた。復元後のシェルも同じ値を持つため、プロセスの開始時刻と `server.status.started_at` を秒単位で比較する。同じ秒内の前後やホスト時計の変更は判別できない。疑わしければ運用者が停止を確認して稼働枠を作り直す。
+- 管理 pi（PID 20092）の `/proc/<pid>/cmdline` は `pi` だけになり、`/proc/<pid>/environ` には `REX_BLOCK` が残っていた。復元後のシェルも同じ値を持つため、プロセスの開始時刻と `server.status.started_at` を秒単位で比較する。同じ秒内の前後やホスト時計の変更は判別できない。`started_at` がサーバープロセスの起動時刻か復元完了時刻かは未確認で、後者なら先に起動した復元 zsh を旧プロセスと判定して復旧を拒否する場合がある。疑わしければ運用者が停止を確認して稼働枠を作り直す。
 
 ### 専用サーバーでの自動再開の実験
 

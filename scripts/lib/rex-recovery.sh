@@ -1,4 +1,12 @@
 # Sourced by backend.sh. All changes run under the active claim's lock.
+# Only a fresh start can replace this task's own retired root setting.
+retired_root_dir() {
+  local previous="${1%/agents/*}"
+  [[ "$op" == start && "${previous%/*}" == "$state_dir" && "${previous##*/}" =~ ^run\.[a-zA-Z0-9]+$ &&
+     "$previous" != "$run" && ! -L "$previous" && -f "$previous/retired" && $(<"$previous/retired") == "$previous" &&
+     -s "$previous/root-request" && "$1" == "$previous/agents/$(<"$previous/root-request")/sessions" ]]
+}
+
 # Plain pi --continue must find this root's conversation without launch flags.
 configure_root() {
   local dir="$task/.pi" settings="$task/.pi/settings.json" data='{}' tmp
@@ -7,8 +15,10 @@ configure_root() {
     [[ -f "$settings" ]] || fail 'expected a pi settings file'
     data="$(jq -se 'select(length == 1 and (.[0] | type == "object")) | .[0]' "$settings")" || fail 'invalid pi project settings'
     if jq -e 'has("sessionDir")' <<<"$data" >/dev/null; then
-      jq -e --arg path "$role/sessions" '.sessionDir == $path' <<<"$data" >/dev/null || fail 'another pi sessionDir is configured; inspect before recovery'
-      return
+      local existing
+      existing="$(jq -er '.sessionDir | strings' <<<"$data")" || fail 'invalid pi sessionDir'
+      if [[ "$existing" == "$role/sessions" ]]; then return; fi
+      retired_root_dir "$existing" || fail 'another pi sessionDir is configured; inspect before recovery'
     fi
   fi
   mkdir -p -- "$dir"
@@ -60,17 +70,18 @@ readopt() {
   load_block "$root"
   [[ $(<"$role/cwd") == "$task" && -d "$role/sessions" ]] || fail 'invalid root cwd or conversation directory'
   process="$(block_call process)" || fail 'cannot inspect restored root'
-  if jq -e --arg cwd "$task" 'has("last_exit") and .last_exit == null and .foreground.cwd == $cwd
+  child="$(jq -er '.child.pid | numbers' <<<"$process")" || fail 'cannot inspect host processes: unknown root child'
+  if [[ ${1:-} != --check ]] && jq -e --arg cwd "$task" 'has("last_exit") and .last_exit == null and .foreground.cwd == $cwd
       and .foreground.argv0 == "pi"' <<<"$process" >/dev/null; then
-    child="$(jq -r '.child.pid' <<<"$process")"
     candidate="$(jq -r '.foreground.pid' <<<"$process")"
     if [[ ! "$child" =~ ^[1-9][0-9]*$ || ! "$candidate" =~ ^[1-9][0-9]*$ ]] || ! root_conversation "$candidate"; then
       candidate=''
     fi
   fi
-  adopted="$(/usr/bin/python3 -I "$here/lib/check-rex-processes.py" "$run/agents" "$started" "$candidate")" ||
+  adopted="$(/usr/bin/python3 -I "$here/lib/check-rex-processes.py" "$run/agents" "$started" "$candidate" "$child" "$block")" ||
     fail 'old processes present or inspection failed; perform stopped recovery'
-  [[ $(instance) == "$server" ]] || fail 'Rex changed during recovery'
+  [[ $(instance) == "$server" && $(<"$active") == "$run" ]] || fail 'Rex changed during recovery'
+  if [[ ${1:-} == --check ]]; then echo 'recovery preflight passed'; return; fi
   configure_root
   # Publish the instance last. Any partial archive prevents a blind retry.
   for agent in "$run"/agents/*; do
@@ -129,6 +140,7 @@ relaunch_rex() {
     exec "${launcher[@]}"
   fi
   [[ "$foreground" == "$shell" && "$block" != "$REX_BLOCK" ]] || fail 'worker block is not an idle shell'
+  grep -zFxq -- "REX_BLOCK=$block" "/proc/$shell/environ" || fail 'cannot verify worker shell on the host'
   verify_instance
   rm -- "$role/awaiting-relaunch"
   close_block >/dev/null

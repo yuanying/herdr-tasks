@@ -40,7 +40,7 @@ case "$1 $2" in
         if [[ -e "$FIXTURE/restarted" ]]; then
           jq -cn --arg start "${STARTED_AT:-2000-01-01T00:00:00Z}" '{instance_id:"second-server",started_at:$start}'
         else
-          echo '{"instance_id":"first-server"}'
+          echo '{"instance_id":"first-server","started_at":"1999-01-01T00:00:00Z"}'
         fi ;;
       server.version) jq -cn --arg version "${VERSION:-1.0.1}" --argjson rev "${REV:-31}" '{rex_version:$version,api_revision:$rev}' ;;
       *) exit 91 ;;
@@ -348,6 +348,13 @@ bash "$backend" claim "$d/conflict"
 reject bash "$backend" start "$d/conflict" coord-conflict
 jq -e '.sessionDir == "/other"' "$d/conflict/.pi/settings.json" >/dev/null
 
+# A new claim can replace this task's retired root sessionDir.
+bash "$backend" retire "$d/bare" --verified-stopped
+bash "$backend" claim "$d/bare" --verified-stopped
+bash "$backend" start "$d/bare" coord-new
+new_run=$(<"$d/bare/.herdr-tasks-runtime/active")
+[[ $(jq -er .sessionDir "$d/bare/.pi/settings.json") == "$new_run/agents/coord-new/sessions" ]]
+
 if [[ $(uname -s) != Linux ]]; then
   echo 'backend tests passed (Linux /proc recovery tests skipped)'
   exit 0
@@ -356,24 +363,44 @@ fi
 # A restart alone grants no authority: require a different instance, root and restored session.
 export REX_BLOCK="$ROOT"
 t="$d/recovery"
+# Distinct shells retain their original REX_BLOCK until the pipes close.
+exec 8> >(REX_BLOCK="$ROOT" exec bash -c 'read -r _')
+export ROOT_SHELL=$!
+exec 9> >(REX_BLOCK="$WORKER" exec bash -c 'read -r _')
+export SHELL_PID=$!
 mkdir "$t"
 # A server upgrade must not prevent a fresh claim either.
 VERSION=1.1.0 REV=32 bash "$backend" claim "$t"
 bash "$backend" start "$t" coord-test
 mkdir -p "$t/worktrees/test"
-bash "$backend" spawn "$t" work-test "$t/worktrees/test"
+bash "$backend" spawn "$t" work-test "$t/worktrees/test" --role review-of-astra --thinking high
 old_dir=$(<"$d/session-dir")
 rm "$d/closed"
 touch "$d/lost"
 reject bash "$backend" prompt "$t" work-test 'unconfirmed before restart'
 rm "$d/lost"
 reject bash "$backend" readopt "$t"
+grep -Fq 'expected a changed Rex instance' "$d/rejected"
 touch "$d/restarted"
 REX_BLOCK="$WORKER" reject bash "$backend" readopt "$t"
+grep -Fq 'run recovery from the recorded root block' "$d/rejected"
 REX_SERVER=/tmp/other.sock HERDR_TASKS_REX_ENDPOINT='' reject bash "$backend" readopt "$t"
+grep -Fq 'Rex endpoint does not match the claim' "$d/rejected"
 touch "$d/stopped"
 reject bash "$backend" readopt "$t"
+grep -Fq 'recorded Rex session not confirmed' "$d/rejected"
 rm "$d/stopped"
+
+# A private PID namespace cannot certify the absence of old host processes.
+ROOT_SHELL=99999999 reject bash "$backend" readopt "$t"
+grep -Fq 'cannot inspect host processes' "$d/rejected"
+
+# A partial archive prevents retry without publishing the new instance.
+mkdir "${old_dir%/*}/before-first-server"
+reject bash "$backend" readopt "$t"
+grep -Fq 'partial readoption' "$d/rejected"
+bash "$backend" inspect "$t" | grep -Fx 'instance: first-server'
+rmdir "${old_dir%/*}/before-first-server"
 
 # A process in a recorded block predating the new server prevents adoption even without pi argv.
 STARTED_AT=2099-01-01T00:00:00Z reject bash "$backend" readopt "$t"
@@ -385,10 +412,14 @@ grep -Fq 'prior delivery unconfirmed' "$d/rejected"
 
 # Until relaunched, a restored shell must never receive a prompt.
 touch "$d/restarted"
-export SHELL_PID=$$ REPLACEMENT=block:00000000-0000-7000-8000-000000000005
+export REPLACEMENT=block:00000000-0000-7000-8000-000000000005
 # An upgrade is recoverable, but neither compatibility floor may be crossed.
 VERSION=1.0.0 reject bash "$backend" readopt "$t"
+grep -Fq 'requires Rex >= 1.0.1' "$d/rejected"
 VERSION=1.1.0 REV=30 reject bash "$backend" readopt "$t"
+grep -Fq 'requires Rex >= 1.0.1' "$d/rejected"
+# Preflight leaves the binding available for the continued root to adopt.
+bash "$backend" readopt "$t" --check
 VERSION=1.1.0 REV=32 bash "$backend" readopt "$t"
 writes=$(wc -l <"$d/writes")
 reject bash "$backend" prompt "$t" work-test 'not for the shell'
@@ -397,12 +428,20 @@ grep -Fq 'awaiting relaunch' "$d/rejected"
 
 # The root pi now owns the foreground but the restored shell remains Rex's child.
 printf '#!/bin/bash\necho $$ >"$FIXTURE/pi-pid"\n' >"$d/bin/pi"
+restored_shell=$ROOT_SHELL
+export ROOT_SHELL=$$
 bash -c 'export CALLER=$$; exec bash "$@"' _ "$backend" relaunch "$t" coord-test
 [[ $(bash "$backend" state "$t" coord-test) == idle ]]
+
+# A shell PID from a different block must never authorize a close.
+SHELL_PID="$ROOT_SHELL" reject bash "$backend" relaunch "$t" work-test
+grep -Fq 'cannot verify worker shell' "$d/rejected"
+[[ ! -e "$d/closed" ]]
 
 # Never close a restored worker running another foreground program.
 touch "$d/busy"
 reject bash "$backend" relaunch "$t" work-test
+grep -Fq 'worker block is not an idle shell' "$d/rejected"
 [[ ! -e "$d/closed" ]]
 rm "$d/busy"
 
@@ -410,15 +449,20 @@ rm "$d/busy"
 bash "$backend" relaunch "$t" work-test | jq -e --arg id "$REPLACEMENT" '.block_id == $id' >/dev/null
 [[ -e "$d/closed" && $(<"$d/session-dir") == "$old_dir" ]]
 grep -Fxq -- --continue "$d/worker-argv"
+# Reviewers must not silently switch to the implementation model.
+expect_model claude-bridge/claude-opus-5-5
+grep -Fxq high "$d/worker-argv"
 [[ $(bash "$backend" state "$t" work-test) == idle ]]
 reject bash "$backend" relaunch "$t" work-test
+grep -Fq 'role not awaiting relaunch' "$d/rejected"
 
+export ROOT_SHELL=$restored_shell
 # Only the foreground pi reporting the root's actual conversation can be adopted.
 # A missing record or a matching UUID reported from a different directory is not proof.
 uuid=01a29c23-a0bc-74a8-8a7f-995034e97c8c
 for scenario in missing wrong-dir unknown-session continued; do
   rm -f "$d/restarted" "$d/record"
-  export ROOT_CWD="$d/$scenario" ROOT_SHELL=1
+  export ROOT_CWD="$d/$scenario"
   t=$ROOT_CWD
   mkdir "$t"
   bash "$backend" claim "$t"
@@ -428,7 +472,7 @@ for scenario in missing wrong-dir unknown-session continued; do
   echo $$ >"$d/pi-pid"
   if [[ $scenario == continued ]]; then
     mkdir -p "$t/worktrees/test"
-    bash "$backend" spawn "$t" work-test "$t/worktrees/test"
+    bash "$backend" spawn "$t" work-test "$t/worktrees/test" --model demo/original --thinking high
     rm "$t/.pi/settings.json" # Simulate a task created before project settings.
   fi
   if [[ $scenario == unknown-session ]]; then
@@ -444,7 +488,9 @@ for scenario in missing wrong-dir unknown-session continued; do
   if [[ $scenario == continued ]]; then
     [[ $(bash "$backend" state "$t" coord-test) == idle ]]
     [[ $(jq -er .sessionDir "$t/.pi/settings.json") == "$dir" ]]
-    bash "$backend" relaunch "$t" work-test
+    bash "$backend" relaunch "$t" work-test --thinking low
+    expect_model demo/original
+    grep -Fxq low "$d/worker-argv"
   else
     reject bash "$backend" state "$t" coord-test
     grep -Fq 'awaiting relaunch' "$d/rejected"

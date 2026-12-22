@@ -13,7 +13,8 @@ agents = Path(sys.argv[1])
 started = datetime.fromisoformat(sys.argv[2].replace("Z", "+00:00"))
 if started.tzinfo is None:
     sys.exit("missing time zone in Rex start time")
-candidate = sys.argv[3]
+candidate, root_child, root_block = sys.argv[3:]
+root_visible = False
 blocks = set()
 pids = set()
 for role in agents.iterdir():
@@ -36,6 +37,11 @@ for proc in Path("/proc").iterdir():
         if fields[0] == b"Z":
             continue
         if boot + int(fields[19]) / ticks >= cutoff:
+            # A PID namespace may hide every old process. Require a positive
+            # witness from the host before treating the scan as complete.
+            if proc.name == root_child:
+                env = (proc / "environ").read_bytes().split(b"\0")
+                root_visible = os.fsencode("REX_BLOCK=" + root_block) in env
             if proc.name == candidate:
                 print(candidate)
             continue
@@ -56,3 +62,6 @@ for proc in Path("/proc").iterdir():
         # Only ignore a process that really disappeared during enumeration.
         if proc.exists():
             raise
+
+if not root_visible:
+    sys.exit("cannot inspect host processes: restored root child not verified")

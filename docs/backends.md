@@ -48,9 +48,9 @@ B="<herdr-tasks スキルへの絶対パス>/scripts/backend.sh"  # 実行時は
 - **herdr**: 新規 workspace の作成前に `"$B" reserve-herdr "$TASK_DIR" "$COORD_NAME" "$TASK_DIR"`。従来どおり workspace を作り、応答から取得した workspace ID を `"$B" record-herdr "$TASK_DIR" "$WORKSPACE_ID"` に渡す。その後、同じ応答の root pane に、`model-plan` で解決した agent とモデルを指定して開始する。名前だけで既存 workspace を使わない。
 - **Rex**: `"$B" start "$TASK_DIR" "$COORD_NAME"`。Rex の session / 先頭 window / block の作成と pi 起動は `rex new` の一操作で行う。root は task cwd（supervisor ならその専用ディレクトリ）、他の役は `spawn` で task session 内の新しい window に立てる。返る ID は `TASK.md` の実行環境にバックエンド名と併記できるが、**自動操作は稼働枠に保存した ID を使う**。起動結果が不明なら再度 `start` しない。
 
-Rex の root（coordinator / supervisor）では `start` が専用 cwd の `.pi/settings.json` に `sessionDir` として稼働枠内の会話ディレクトリの絶対パスを設定する。既存のほかのキーは残し、別の `sessionDir` は上書きしない。`start` と root の `relaunch` は、最初の `prompt` が project trust の確認で止まらないよう pi に `--no-approve` を渡す。pi は trust の判定前に `sessionDir` を読むため、会話の保存先は有効なまま、その起動に限りほかの保護対象の project 設定・資源を読み込まない。利用者の trust 設定は変更しない。worker / 補助席にはこのフラグを付けず、cwd に設定を書かずに起動引数で保存先を指定する。
+Rex の root（coordinator / supervisor）では `start` が専用 cwd の `.pi/settings.json` に `sessionDir` として稼働枠内の会話ディレクトリの絶対パスを設定する。既存のほかのキーは残し、同じタスクの退役済み root を指す場合を除いて別の `sessionDir` は上書きしない。**専用ディレクトリで別用途の素の `pi` を起動しない。** 最新の会話が入れ替わるため、調査用なら別の `--session-dir` か `--no-session` を指定する。`start` と root の `relaunch` は、最初の `prompt` が project trust の確認で止まらないよう pi に `--no-approve` を渡す。pi は trust の判定前に `sessionDir` を読むため、会話の保存先は有効なまま、その起動に限りほかの保護対象の project 設定・資源を読み込まない。利用者の trust 設定は変更しない。worker / 補助席にはこのフラグを付けず、cwd に設定を書かずに起動引数で保存先を指定する。
 
-Rex の `spawn` は `work-*` とタスクの `worktrees/` 配下の組を使う。例外は [poteto-mode の補助席](../harness/poteto-mode.md#rex)だけで、`panel-<slug>-<seat>` と `notes/poteto/<名前>` の組を使い、`--agent pi` と `--model` を必ず明示する。どちらも `close-worker TASK_DIR NAME` で呼び出し元以外の記録済み block を閉じる。名前の予約は消えない。`--thinking` は pi 起動時だけの指定（off / minimal / low / medium / high / xhigh / max）。役割の設定には保存せず、省略時は pi に任せる。
+Rex の `spawn` は `work-*` とタスクの `worktrees/` 配下の組を使う。例外は [poteto-mode の補助席](../harness/poteto-mode.md#rex)だけで、`panel-<slug>-<seat>` と `notes/poteto/<名前>` の組を使い、`--agent pi` と `--model` を必ず明示する。どちらも `close-worker TASK_DIR NAME` で呼び出し元以外の記録済み block を閉じる。名前の予約は消えない。`--thinking` は pi 起動時だけの指定（off / minimal / low / medium / high / xhigh / max）。役割全体の設定にはせず、`spawn` ごとに再起動用の記録を残す。初回に省略した場合は pi に任せる。
 
 Rex の起動・委譲の例（task の文書と worktree の作り方は従来どおり）:
 
@@ -85,9 +85,18 @@ Rex の管理 block には手入力・別の agent 起動・他の session へ�
 
 サーバーの再起動で instance だけが変わり、**同じホスト・endpoint の同じ稼働枠**を使い続ける場合に限る。Rex が復元したのは端末で、元の pi ではない（[検証記録](backend-verification.md#rex-再起動時の復元2026-12-22)）。Linux ホストの `/usr/bin/python3`（3.7 以上）と、ホストの全プロセスが見える `/proc` が必要。
 
-1. 運用者は `inspect` で session と `root-request` の block を照合する。**coordinator が自動で戻っていなければ、復元された root block の zsh でタスクディレクトリに移り、`pi --continue` を実行する。** 既に pi がいれば二重に起動しない。supervisor は専用ディレクトリで同様に行う。
+1. 運用者は `inspect` で session と `root-request` の block を照合する。既に pi がいれば二重に起動しない。自動で戻らなかった場合は復元された root block の zsh でタスクディレクトリに移り、endpoint を確認してから **まず事前検査を実行し、成功した場合だけ会話を開く**。supervisor は専用ディレクトリで同様に行う。
+
+   ```bash
+   "$B" readopt "$TASK_DIR" --check
+   # recovery preflight passed の場合のみ（旧タスクは下記の初回手順）
+   pi --continue
+   ```
+
+   - `--check` は稼働枠を書き換えず、session・root block と旧プロセスの有無を照合する。Rex が報告した root の子プロセスをホストの `/proc` で確認できない場合も拒否する。付け替え時にも再検査する。
+   - タスクディレクトリで素の `pi` を起動すると別の会話が最新になりうる。調査には別の `--session-dir` か `--no-session` を使う。
    - 手動の `pi --continue` では初回に project trust の確認が出ることがある。`Trust` と `Do not trust` のどちらでも会話は見つかる。確認を出さずに保護対象の project 資源を無視するなら `pi --continue --no-approve` を使う。
-   - `REX_SERVER` が無ければ起動前に上記の endpoint を明示する。`PI_CODING_AGENT_SESSION_DIR` は project 設定より優先されるので外しておく。
+   - `REX_SERVER` が無ければ事前検査の前に上記の endpoint を明示する。`PI_CODING_AGENT_SESSION_DIR` は project 設定より優先されるので外しておく。
    - **旧タスクで root の設定が無ければ初回のみ** `pi --session-dir <root 役の sessions の絶対パス> --continue`。保存先は `.herdr-tasks-runtime/active` が指す run の `agents/<root 名>/sessions`。`readopt` が project 設定を追加する。
 2. 戻った会話を確認し、運用者は「Rex が再起動した」と伝える。coordinator が自分の block から `"$B" readopt "$TASK_DIR"` を実行する。Rex 起動前から残るプロセスが無く、前景の pi の起動時刻・cwd・Rex が報告した会話 ID と保存先を照合できれば `<root 名> adopted` となる。`state` でも本人を確認する。
    - 稼働枠の `readopted` に日時と新旧 instance を残し、各役の `launched/` と未確認の `pending` は `before-<旧 instance>/` に退避する。旧指示を再送しない。
@@ -99,7 +108,7 @@ Rex の管理 block には手入力・別の agent 起動・他の session へ�
    "$B" prompt "$TASK_DIR" "$WORKER_NAME" "Rex サーバーの再起動から戻った。指示ファイルと git の状態を確かめて続けよ"
    ```
 
-   `relaunch TASK_DIR NAME [--role ROLE] [--agent pi] [--model MODEL] [--thinking LEVEL]`。cwd は記録から、モデルは `start` / `spawn` と同じ優先順位で決め直す。worker は既定が `implement` なので別の役割や前回の明示引数は再指定する。補助席も `--agent pi --model MODEL` を明示する。root は名前で役割が決まるので `--role` は付けない。
+   `relaunch TASK_DIR NAME [--role ROLE] [--agent pi] [--model MODEL] [--thinking LEVEL]`。cwd は記録から、worker / 補助席の役割と明示した agent・モデル・thinking は `spawn` 時の記録から復元する。今回の明示引数があれば項目ごとに優先する。未指定のモデル等は通常の設定から解決する。記録の無い旧 worker の既定は `implement` なので、異なる役割や明示引数は再指定する。旧補助席には `--agent pi --model MODEL` を明示する。root は名前で役割が決まるので `--role` は付けない。
 
 session・root・必要な block が無い、ID が曖昧、旧プロセスが残る、別の pi が前景にいる、検査できない、途中で結果が不明になった場合は、**自動再試行せず**次の手順で停止を確認する。instance が違うと `stop` も拒否するので、運用者が Rex 上で対象を照合して停止する。退避済みの指示についても着弾と成果を照合し、作業を重複させない。
 
@@ -114,7 +123,7 @@ rex.set("resume.trust.pi.flags.--session-dir", "keep")
 1. `"$B" inspect "$TASK_DIR"` で記録した backend、host、Rex endpoint/instance、session、予約した役を確認する。この読み取りはオフラインでも可能。枠のない既存タスクなら `TASK.md` / `STATE.md` と旧ホストの実物を照合する。ID・cwd・role が曖昧なら進めない。`"$B" check "$TASK_DIR"` は現在の環境が稼働枠に合うかの確認で、停止証明ではない。
 2. **旧環境で停止を確認する**。旧 herdr は `herdr workspace list` / `herdr tab list` / `herdr agent list` で照合した workspace を、旧 Rex は同じ endpoint の **別の Rex terminal** から `"$B" stop "$TASK_DIR"` で照合した session を止める。その後、旧サーバーの正常な一覧で対象が残っていないこと、旧ホストで実際に coordinator/worker と付随プロセス（移された端末、detach した処理、バックグラウンドジョブを含む）が終了し、再開設定で復活しないことを運用者が確認する。実体不明、単なる一覧/接続失敗、クライアントの終了は停止ではない。サーバー自体が終了した場合は、旧ホストのプロセスを確認して判断する。停止確認に使った対象と根拠を `PROGRESS.md`（supervisor なら `LOG.md`）に残す。
 3. **運用者だけが**、停止を確認した後に `"$B" retire "$TASK_DIR" --verified-stopped` を実行する。これは停止コマンドではなく確認済みの宣言で、通信の失敗で自動実行されることはない。残った `lock` は再実行の許可ではない。操作中のプロセスが無く、旧操作の結果を確認するまで削除しない。起動したか不明な予約も、名前だけで拾い直さず旧環境で確認する。
-4. 旧 Rex root の project 設定が残る場合は、運用者が退役した枠を指すことを確認してから、その `sessionDir` キーだけを外す。別用途の設定なら上書きせず止まる。新しい端末で `"$B" detect` → `"$B" claim "$TASK_DIR" --verified-stopped`。現存する元の worktree と Git/PR を調べ、新しい workspace/session と coordinator を起動する。`TASK.md` と `STATE.md` の実行環境を新応答の ID に更新し、旧 ID では操作しない。herdr に戻す際は従来のコマンドを直接使う。Rex の同一 backend 復旧でも、上記の例外以外は同じ手順。Rex で worker だけが失われた場合も、曖昧な block を復用せず、必要な場合はタスク単位で止めて再開する。
+4. 同じタスクの退役済み Rex root の `sessionDir` は、新しい枠の `start` が切り替える。キーを手で外す必要はない。別用途や退役の確認ができない設定なら上書きせず止まる。新しい端末で `"$B" detect` → `"$B" claim "$TASK_DIR" --verified-stopped`。現存する元の worktree と Git/PR を調べ、新しい workspace/session と coordinator を起動する。`TASK.md` と `STATE.md` の実行環境を新応答の ID に更新し、旧 ID では操作しない。herdr に戻す際は従来のコマンドを直接使う。Rex の同一 backend 復旧でも、上記の例外以外は同じ手順。Rex で worker だけが失われた場合も、曖昧な block を復用せず、必要な場合はタスク単位で止めて再開する。
 
 同じ稼働枠の **herdr** worker だけを再起動する場合は、従来どおり旧 pane/agent と cwd、Git の状態を調べ、停止確認後に管理下の予約だけ `"$B" release-herdr "$TASK_DIR" "$WORKER_NAME" --verified-stopped` で退避する。再び `reserve-herdr` してから新しい pane を作る。稼働枠のない既存 herdr の再接続をこのコマンドに置き換える必要はない。
 

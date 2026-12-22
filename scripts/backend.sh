@@ -194,6 +194,10 @@ start_rex() {
   if [[ "$op" != relaunch ]]; then
     reserve "$name" "$cwd"
     mkdir -- "$role/sessions"
+    if [[ "$op" == spawn ]]; then
+      # Persist launch overrides, not the resolved user/task defaults. Never source them.
+      printf '%s\n' "$launch_role" "$explicit_agent" "$explicit_model" "$thinking" >"$role/spawn-options"
+    fi
   fi
   local launcher=(/bin/bash "$here/lib/rex-pi.sh" "$role" "$cwd")
   if [[ "$op" == relaunch && "$name" == "$root" ]]; then launcher+=(--restored-shell); fi
@@ -338,12 +342,18 @@ case "$op" in
     printf 'agent: %s\nmodel: %s\n' "$selected_agent" "$selected_model"
     ;;
   readopt)
-    [[ $# == 0 && "$backend" == rex ]] || usage
-    lock; readopt
+    [[ "$backend" == rex && ( $# == 0 || ( $# == 1 && "$1" == --check ) ) ]] || usage
+    if [[ $# == 0 ]]; then
+      lock
+    else
+      [[ ! -e "$state_dir/lock" ]] || fail 'runtime locked; cannot check recovery'
+    fi
+    readopt "$@"
     ;;
   start|spawn|relaunch)
     [[ "$backend" == rex ]] || fail 'use model-plan and direct herdr commands for sandbox allowlisting'
     lock; require_run
+    saved_agent='' saved_model='' saved_thinking=''
     if [[ "$op" == relaunch ]]; then
       [[ $# -ge 1 ]] || usage
       prepare_relaunch "$1"
@@ -371,24 +381,27 @@ case "$op" in
       fi
       name="$1" launch_role=implement
       shift
-      if [[ "$op" == spawn ]]; then shift; fi
+      if [[ "$op" == spawn ]]; then
+        shift
+      elif [[ -f "$role/spawn-options" ]]; then
+        {
+          IFS= read -r launch_role && IFS= read -r saved_agent &&
+            IFS= read -r saved_model && IFS= read -r saved_thinking
+        } <"$role/spawn-options" || fail 'incomplete spawn options'
+      fi
       if [[ ${1:-} == --role ]]; then
         [[ $# -ge 2 ]] || usage
         case "$2" in implement|design|review-of-astra|review-of-opus) launch_role="$2" ;; *) usage ;; esac
         shift 2
       fi
     fi
-    # Thinking is a pi launch option, not a persistent role setting.
     thinking='' explicit_agent='' explicit_model=''
     model_args=("$task" "$launch_role")
     while (( $# )); do
-      [[ $# -ge 2 ]] || usage
+      [[ $# -ge 2 && -n "$2" ]] || usage
       if [[ "$1" == --thinking ]]; then
         [[ -z "$thinking" ]] || fail 'duplicate --thinking'
-        case "$2" in
-          off|minimal|low|medium|high|xhigh|max) thinking="$2" ;;
-          *) fail 'invalid pi thinking level' ;;
-        esac
+        thinking="$2"
       else
         case "$1" in
           --agent) explicit_agent="$2" ;;
@@ -398,6 +411,19 @@ case "$op" in
       fi
       shift 2
     done
+    thinking="${thinking:-$saved_thinking}"
+    case "$thinking" in
+      ''|off|minimal|low|medium|high|xhigh|max) ;;
+      *) fail 'invalid pi thinking level' ;;
+    esac
+    if [[ -z "$explicit_agent" && -n "$saved_agent" ]]; then
+      explicit_agent="$saved_agent"
+      model_args+=(--agent "$explicit_agent")
+    fi
+    if [[ -z "$explicit_model" && -n "$saved_model" ]]; then
+      explicit_model="$saved_model"
+      model_args+=(--model "$explicit_model")
+    fi
     if panel_name "$name"; then
       [[ "$explicit_agent" == pi && -n "$explicit_model" ]] || fail 'panel requires explicit --agent pi --model'
     fi
