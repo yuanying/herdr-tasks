@@ -8,6 +8,27 @@
 - coordinator が隔離 Rex 1.0.1 / rev 31 の専用ソケットで `server.version/status`、`new` の完全 ID、`process.child/foreground` と `last_exit=null`、素の Bash で `program_status.records=[]`、`send` / `send-key` / `capture` を実測した。素の Bash では `REX_BLOCK` があり `REX_SERVER` は空だった。このため Unix ソケットの明示と呼び出し元 block の所属照合を実装した。
 - worker の実機実行はツール単位のサンドボックス外許可が下りず、実行していない（通常 HOME の `pi --help` でも既存 trust ロックへの書き込みが拒否された）。実 pi の OSC レコードと前景の照合、ブラケットペーストと JSONL 受領、実 worker / supervisor、隔離 herdr からの往復は未検証。devbox、外部ホスト、既存設定・セッション・認証は対象外。以下は改めて承認された場合の再現手順。
 
+## Rex 再起動時の復元（2026-12-22）
+
+Linux 上の Rex 1.0.1 / API revision 31 の既存ログと稼働中の端末を読み取った。検証のためにサーバーを停止・再起動していない。
+
+- `rex server stop --help` は “Stopping the server ends every program running in its sessions.”、`rex server run --help` は `--restore`（既定 true）を “restore the saved sessions” とする。
+- サーバーログでは 02:58:19 UTC に `restored saved sessions sessions=5 … clean_shutdown=true`、03:00:29 に `restored saved sessions sessions=3 … clean_shutdown=false`。いずれも `terminal: not replaying creation options on restore dropped="[shell command path_prepend]"`。作成時の `--shell=none` と起動コマンドは再実行されない。
+- `terminal: resuming saved program program=pi rule=pi shell=zsh` の例もあったが、管理 pi は `program resume record not trusted … program=pi … reason=no_rule`。`program_resume_records` で管理 pi が報告する `--session-dir` は `rex config check` の組み込み pi ルールに無かった。設定を追加した隔離実験の結果は以下のとおり。
+- penelope の session と root block の完全 ID は再起動前の記録と一致した。一方、記録した pi は PID 66018。復元後の `block call … process` では child は 03:00:29 起動の zsh（PID 600）、前景は 03:00:43 起動の pi（PID 2980）。後者の会話は通常の pi 保存先に新規作成され、管理用の会話は 02:54:03 以降更新されていない。ホスト自体は再起動していない。
+- 管理 pi（PID 20092）の `/proc/<pid>/cmdline` は `pi` だけになり、`/proc/<pid>/environ` には `REX_BLOCK` が残っていた。復元後のシェルも同じ値を持つため、プロセスの開始時刻と `server.status.started_at` を秒単位で比較する。同じ秒内の前後やホスト時計の変更は判別できない。疑わしければ運用者が停止を確認して稼働枠を作り直す。
+
+### 専用サーバーでの自動再開の実験
+
+同日、運用中の Rex とは別に Linux の一時 HOME、専用ソケット、専用 state-dir、専用 init.lua で Rex 1.0.1 を起動した。`rex.set("resume.trust.pi.flags.--session-dir", "keep")` を指定し、同じ設定の `rex config check` は `--session-dir kept (init.lua:1)` を表示した。
+
+`--shell=none` で Bash から `exec pi --model fixture/mock --session-dir <専用ディレクトリ>`。認証なしのダミー provider を使い、短い入力後に JSONL が生成されたことを確認した（モデル応答は接続エラー）。`PI_CODING_AGENT_DIR` を指定すると余分な `--agent-dir` が報告されたため、最終試行では一時 HOME 内の既定の agent ディレクトリを使った。
+
+- 停止前：child と前景は同じ pi（PID 82826）。`program_resume_records` は `["pi","--session-dir","<専用ディレクトリ>","--session","<uuid>"]`、`chosen: true` だが `untrusted_reason: no_rule`。ログも `program resume record not trusted … reason=no_rule`。
+- 専用サーバーの PID に SIGTERM を送り終了を待ち、同じ設定・state-dir で再起動。ログは `clean_shutdown=true`。同じ session と block の child と前景はどちらも zsh（PID 83243）、再開記録は空。**管理 pi は自動再開されなかった**。原因は設定検査だけからは特定できない。専用サーバーを停止し、一時環境を削除した。
+
+`readopt` と `relaunch` の一連の操作と上位版の受け入れは `scripts/test-backend.sh` の偽 Rex で確認した。実機での再起動を伴う通し検証や上位版の実測ではない。
+
 ## Rex での poteto-mode の実測（2026-12-21）
 
 下記の隔離手順に沿い、Linux の一時 HOME・専用ソケット・認証なしで実行した。実行環境に `- poteto-mode: 有効` のある一時タスクを `claim --verified-stopped` → `start`。同じ session に `work-demo` と `panel-demo-1` を別 block で起動し、両方の `state` が `idle`。補助席の `read` で専用 cwd と指定した `gpt-6.3-astra • medium` を確認した。補助席への `prompt` は API キーなしで受領証を確認できず、`wait` は `idle`。成功扱いも再送もせず、`close-worker` と外部 console からの `stop` に成功した。受領成功・遅延受領の `ack`・ダイアログへの `answer` はモックで検証した。

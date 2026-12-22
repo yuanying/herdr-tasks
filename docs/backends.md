@@ -10,7 +10,7 @@ B="<herdr-tasks スキルへの絶対パス>/scripts/backend.sh"  # 実行時は
 ```
 
 - `herdr` は `HERDR_ENV=1`、Rex は完全 ID の `REX_BLOCK` で判定する。両方があれば止まる。CLI がインストールされているだけでは選択しない。
-- Rex は **CLI / サーバー 1.0.1 (API rev 31)、pi 1.10.0 を対象**とする（[検証の範囲](backend-verification.md)）。`bash`、`jq`、`uuidgen` と `pi` を同じホストの `PATH` に置く。Rex CLI は [Rex が開いたサーバー側 terminal](https://www.superlogical.com/rex/docs/automate/cli.md) から、サーバーのローカル Unix ソケットに接続する。iPhone/Mac からリモートを使う場合も、タスクを置いたサーバー上の terminal で操作する。タスク管理からリモート接続・サーバー設定・認証は変更しない。`REX_SERVER` が空の terminal は、運用者が `export HERDR_TASKS_REX_ENDPOINT=unix:///絶対パス/rex.sock` で確認済みのソケットを明示する。両変数が異なれば拒否し、既定サーバーへは接続しない。CLI の完全 ID 一覧で、この terminal がそのソケットのサーバー上にあることを確認する。作成する pi には確定した endpoint を引き継ぐ。
+- Rex は **CLI / サーバー 1.0.1 (API rev 31)、pi 1.10.0 で検証**した。`claim` / `readopt` はサーバー 1.0.1 以上かつ API revision 31 以上を受け入れるが、上位版の動作確認を意味しない（[検証の範囲](backend-verification.md)）。`bash`、`jq`、`uuidgen` と `pi` を同じホストの `PATH` に置く。Rex CLI は [Rex が開いたサーバー側 terminal](https://www.superlogical.com/rex/docs/automate/cli.md) から、サーバーのローカル Unix ソケットに接続する。iPhone/Mac からリモートを使う場合も、タスクを置いたサーバー上の terminal で操作する。タスク管理からリモート接続・サーバー設定・認証は変更しない。`REX_SERVER` が空の terminal は、運用者が `export HERDR_TASKS_REX_ENDPOINT=unix:///絶対パス/rex.sock` で確認済みのソケットを明示する。両変数が異なれば拒否し、既定サーバーへは接続しない。CLI の完全 ID 一覧で、この terminal がそのソケットのサーバー上にあることを確認する。作成する pi には確定した endpoint を引き継ぐ。
 - Rex の対話 agent は pi のみ。agy は両バックエンドとも [単発レビュー](#agy-の単発レビュー)だけで使う。poteto-mode を有効にしたタスクでは [herdr / Rex の読み替え](../harness/poteto-mode.md)を使う。
 - herdr のコマンドは既存の `herdr ...` と `scripts/prompt-agent.sh` を使う。サンドボックスの自動許可を維持するため、herdr と worktree ラッパーには展開済みの具体的な引数を外側の単独コマンドとして渡す。パイプやサブシェル、共通ラッパーに包まない。
 - `backend.sh` と `answer-agent.sh` も同じで、Rex / herdr のソケットに接続するためサンドボックスの外で動かす。手順書の `"$B"` や `"$TASK_DIR"` は説明用の表記であり、実行時は `~/.agents/skills/herdr-tasks/scripts/backend.sh claim /絶対パス/task` のように展開した絶対パスと引数で直接実行する。前に `bash` を付けず、変数やコマンド置換で結果を受け取らない。
@@ -79,10 +79,41 @@ Rex の管理 block には手入力・別の agent 起動・他の session へ�
 
 ## 停止と再開
 
+### Rex が同じ session と root block を復元した場合
+
+サーバーの再起動で instance だけが変わり、**同じホスト・endpoint の同じ稼働枠**を使い続ける場合に限る。Rex が復元したのは端末で、元の pi ではない（[検証記録](backend-verification.md#rex-再起動時の復元2026-12-22)）。Linux ホストの `/usr/bin/python3`（3.7 以上）と、ホストの全プロセスが見える `/proc` が必要。
+
+1. 運用者は `inspect` で session と `root-request` の block を照合し、**復元された root block の zsh から直接**次の 2 コマンドを順に実行する。`REX_SERVER` が無ければ上記の endpoint を明示する。素の pi を立てたり `exec` を付けたりしない。root が supervisor なら専用ディレクトリと `supervisor` を使う。
+
+   ```bash
+   "$B" readopt "$TASK_DIR"
+   "$B" relaunch "$TASK_DIR" "$COORD_NAME"
+   ```
+
+   `readopt` は記録した block の `REX_BLOCK` を持つプロセスと記録した PID を照合し、Rex の起動より古いものがあれば拒否する。稼働枠の `readopted` に日時と新旧 instance を残し、各役の `launched/` と未確認の `pending` を `before-<旧 instance>/` に退避する。再起動前の指示は再送しない。`relaunch` まで `state` と `prompt` は失敗する。
+2. root は同じ block で、各役の `sessions/` にある最新の会話を `--continue` する。運用者は戻った coordinator に記録と Git・PR の確認を指示する。coordinator は未完の役について、**復元された旧 block が空のシェルであることを確認してから**、次のように各役を戻す。旧 block を閉じて同じ session に作った新 block の ID は稼働枠に記録される。
+
+   ```bash
+   "$B" relaunch "$TASK_DIR" "$WORKER_NAME"
+   "$B" prompt "$TASK_DIR" "$WORKER_NAME" "Rex サーバーの再起動から戻った。指示ファイルと git の状態を確かめて続けよ"
+   ```
+
+   `relaunch TASK_DIR NAME [--role ROLE] [--agent pi] [--model MODEL] [--thinking LEVEL]`。cwd は記録から、モデルは `start` / `spawn` と同じ優先順位で決め直す。worker は既定が `implement` なので別の役割や前回の明示引数は再指定する。補助席も `--agent pi --model MODEL` を明示する。root は名前で役割が決まるので `--role` は付けない。
+
+session・root・必要な block が無い、ID が曖昧、旧プロセスが残る、別の pi が前景にいる、検査できない、途中で結果が不明になった場合は、**自動再試行せず**次の手順で停止を確認する。instance が違うと `stop` も拒否するので、運用者が Rex 上で対象を照合して停止する。退避済みの指示についても着弾と成果を照合し、作業を重複させない。
+
+**Rex 自身の自動再開は前提にしない。** 運用者が再開ルールを試す場合の候補は `~/.config/rex/init.lua` の次の 1 行（スキルからは変更しない）。`rex config check` で pi の `--session-dir kept` を確認し、対象サーバーを照合してから `rex config reload` で反映する。ただし 1.0.1 の隔離実験では設定が受理されても `no_rule` で pi は再開されなかった。手動復旧にこの設定は不要。別の版や設定で pi が起動していたら二重に起動しない。
+
+```lua
+rex.set("resume.trust.pi.flags.--session-dir", "keep")
+```
+
+### 稼働枠を作り直す場合
+
 1. `"$B" inspect "$TASK_DIR"` で記録した backend、host、Rex endpoint/instance、session、予約した役を確認する。この読み取りはオフラインでも可能。枠のない既存タスクなら `TASK.md` / `STATE.md` と旧ホストの実物を照合する。ID・cwd・role が曖昧なら進めない。`"$B" check "$TASK_DIR"` は現在の環境が稼働枠に合うかの確認で、停止証明ではない。
 2. **旧環境で停止を確認する**。旧 herdr は `herdr workspace list` / `herdr tab list` / `herdr agent list` で照合した workspace を、旧 Rex は同じ endpoint の **別の Rex terminal** から `"$B" stop "$TASK_DIR"` で照合した session を止める。その後、旧サーバーの正常な一覧で対象が残っていないこと、旧ホストで実際に coordinator/worker と付随プロセス（移された端末、detach した処理、バックグラウンドジョブを含む）が終了し、再開設定で復活しないことを運用者が確認する。実体不明、単なる一覧/接続失敗、クライアントの終了は停止ではない。サーバー自体が終了した場合は、旧ホストのプロセスを確認して判断する。停止確認に使った対象と根拠を `PROGRESS.md`（supervisor なら `LOG.md`）に残す。
 3. **運用者だけが**、停止を確認した後に `"$B" retire "$TASK_DIR" --verified-stopped` を実行する。これは停止コマンドではなく確認済みの宣言で、通信の失敗で自動実行されることはない。残った `lock` は再実行の許可ではない。操作中のプロセスが無く、旧操作の結果を確認するまで削除しない。起動したか不明な予約も、名前だけで拾い直さず旧環境で確認する。
-4. 新しい端末で `"$B" detect` → `"$B" claim "$TASK_DIR" --verified-stopped`。現存する元の worktree と Git/PR を調べ、新しい workspace/session と coordinator を起動する。`TASK.md` と `STATE.md` の実行環境を新応答の ID に更新し、旧 ID では操作しない。herdr に戻す際は従来のコマンドを直接使う。Rex の同一 backend 復旧でも server instance が変われば同じ手順。Rex で worker だけが失われた場合も、曖昧な block を復用せず、必要な場合はタスク単位で止めて再開する。
+4. 新しい端末で `"$B" detect` → `"$B" claim "$TASK_DIR" --verified-stopped`。現存する元の worktree と Git/PR を調べ、新しい workspace/session と coordinator を起動する。`TASK.md` と `STATE.md` の実行環境を新応答の ID に更新し、旧 ID では操作しない。herdr に戻す際は従来のコマンドを直接使う。Rex の同一 backend 復旧でも、上記の例外以外は同じ手順。Rex で worker だけが失われた場合も、曖昧な block を復用せず、必要な場合はタスク単位で止めて再開する。
 
 同じ稼働枠の **herdr** worker だけを再起動する場合は、従来どおり旧 pane/agent と cwd、Git の状態を調べ、停止確認後に管理下の予約だけ `"$B" release-herdr "$TASK_DIR" "$WORKER_NAME" --verified-stopped` で退避する。再び `reserve-herdr` してから新しい pane を作る。稼働枠のない既存 herdr の再接続をこのコマンドに置き換える必要はない。
 

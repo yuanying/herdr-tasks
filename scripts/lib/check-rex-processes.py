@@ -1,0 +1,53 @@
+"""Reject processes from before the current Rex server, without logging environ."""
+
+import os
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+
+# pi replaces its argv with its title. Restored shells inherit the same block ID,
+# so the environment alone does not distinguish them from surviving processes.
+agents = Path(sys.argv[1])
+started = datetime.fromisoformat(sys.argv[2].replace("Z", "+00:00"))
+if started.tzinfo is None:
+    sys.exit("missing time zone in Rex start time")
+blocks = set()
+pids = set()
+for role in agents.iterdir():
+    blocks.add(b"REX_BLOCK=" + (role / "block").read_bytes().strip())
+    pid = role / "launched/pid"
+    if pid.exists():
+        pids.add(int(pid.read_text()))
+
+# /proc/stat btime loses the fractional second, which can make a shell restored
+# immediately after startup look older than Rex. Use the boot clock instead.
+boot = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+ticks = os.sysconf("SC_CLK_TCK")
+cutoff = int(started.timestamp())
+for proc in Path("/proc").iterdir():
+    if not proc.name.isdecimal():
+        continue
+    try:
+        # comm can contain spaces and ')'. Field 22 is starttime in clock ticks.
+        fields = (proc / "stat").read_bytes().rsplit(b")", 1)[1].split()
+        if fields[0] == b"Z" or boot + int(fields[19]) / ticks >= cutoff:
+            continue
+        if int(proc.name) in pids:
+            sys.exit(f"recorded PID {proc.name} predates Rex")
+        try:
+            env = (proc / "environ").read_bytes().split(b"\0")
+        except PermissionError:
+            # Non-dumpable processes may have root-owned proc files.
+            status = (proc / "status").read_bytes().splitlines()
+            uid = next(line.split()[1] for line in status if line.startswith(b"Uid:"))
+            if int(uid) == os.getuid():
+                raise
+            continue
+        if not blocks.isdisjoint(env):
+            sys.exit(f"process {proc.name} in a recorded block predates Rex")
+    except (FileNotFoundError, ProcessLookupError):
+        # Only ignore a process that really disappeared during enumeration.
+        if proc.exists():
+            raise

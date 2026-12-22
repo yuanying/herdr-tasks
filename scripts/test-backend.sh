@@ -38,11 +38,11 @@ case "$1 $2" in
       server.status)
         if [[ -e "$FIXTURE/unreachable" ]]; then exit 4; fi
         if [[ -e "$FIXTURE/restarted" ]]; then
-          echo '{"instance_id":"second-server"}'
+          jq -cn --arg start "${STARTED_AT:-2000-01-01T00:00:00Z}" '{instance_id:"second-server",started_at:$start}'
         else
           echo '{"instance_id":"first-server"}'
         fi ;;
-      server.version) echo '{"rex_version":"1.0.1","api_revision":31}' ;;
+      server.version) jq -cn --arg version "${VERSION:-1.0.1}" --argjson rev "${REV:-31}" '{rex_version:$version,api_revision:$rev}' ;;
       *) exit 91 ;;
     esac ;;
   'ls --json')
@@ -69,6 +69,7 @@ case "$1 $2" in
     printf '%s\n' "$dir" >"$FIXTURE/session-dir"
     mkdir "${dir%/*}/launched"
     echo 42 >"${dir%/*}/launched/pid"
+    if [[ -e "$FIXTURE/restarted" ]]; then WORKER="$REPLACEMENT"; fi
     jq -cn --arg worker "$WORKER" '{block_ids:[$worker]}' ;;
   'block ls')
     if [[ "$3" == -A ]]; then
@@ -77,13 +78,29 @@ case "$1 $2" in
     fi
     [[ "$3 $4" == "-s $SESSION" ]] || exit 93
     printf '%s\n' "$ROOT"
-    [[ ! -e "$FIXTURE/moved" ]] && printf '%s\n' "$WORKER"
+    [[ ! -e "$FIXTURE/moved" ]] && printf '%s\n' "$WORKER" "${REPLACEMENT:-}"
     exit 0 ;;
   'capture -s')
     [[ "$4 $5" == "-b $WORKER" ]] || exit 96
     if [[ -e "$FIXTURE/dialog" ]]; then cat "$FIXTURE/dialog"; else echo ' > '; fi ;;
   'block call')
-    [[ "$3 $4 $5 $6" == "-s $SESSION -b $WORKER" || "$3 $4 $5 $6" == "-s $SESSION -b $ROOT" ]] || exit 94
+    [[ "$3 $4 $5" == "-s $SESSION -b" && ( "$6" == "$WORKER" || "$6" == "$ROOT" || "$6" == "${REPLACEMENT:-}" ) ]] || exit 94
+    if [[ -e "$FIXTURE/restarted" && "$6" == "$ROOT" ]]; then
+      pid=${CALLER:-$SHELL_PID}
+      [[ ! -f "$FIXTURE/pi-pid" ]] || pid=$(<"$FIXTURE/pi-pid")
+      if [[ "$7" == process ]]; then
+        jq -cn --arg cwd "$FIXTURE/recovery" --argjson shell "$SHELL_PID" --argjson pid "$pid" '{child:{pid:$shell},foreground:{pid:$pid,cwd:$cwd},last_exit:null}'
+      else
+        jq -cn --argjson pid "$pid" '{records:[{app:"pi",state:"idle",owner:{pid:$pid}}]}'
+      fi
+      exit
+    fi
+    if [[ -e "$FIXTURE/restarted" && "$6" == "$WORKER" && "$7" == process ]]; then
+      pid=$SHELL_PID
+      [[ ! -e "$FIXTURE/busy" ]] || pid=99
+      jq -cn --argjson shell "$SHELL_PID" --argjson pid "$pid" '{child:{pid:$shell},foreground:{pid:$pid},last_exit:null}'
+      exit
+    fi
     case "$7" in
       process)
         jq -cn --arg cwd "$(<"$FIXTURE/cwd")" '{child:{pid:42},foreground:{pid:42,cwd:$cwd},last_exit:null}' ;;
@@ -312,4 +329,68 @@ bash "$backend" close-worker "$t" "$seat"
 reject bash "$backend" spawn "$t" "$seat" "$dir" --agent pi --model demo/seat
 grep -Fq 'agent already reserved' "$d/rejected"
 
+if [[ $(uname -s) != Linux ]]; then
+  echo 'backend tests passed (Linux /proc recovery tests skipped)'
+  exit 0
+fi
+
+# A restart alone grants no authority: require a different instance, root and restored session.
+export REX_BLOCK="$ROOT"
+t="$d/recovery"
+mkdir "$t"
+# A server upgrade must not prevent a fresh claim either.
+VERSION=1.1.0 REV=32 bash "$backend" claim "$t"
+bash "$backend" start "$t" coord-test
+mkdir -p "$t/worktrees/test"
+bash "$backend" spawn "$t" work-test "$t/worktrees/test"
+old_dir=$(<"$d/session-dir")
+rm "$d/closed"
+touch "$d/lost"
+reject bash "$backend" prompt "$t" work-test 'unconfirmed before restart'
+rm "$d/lost"
+reject bash "$backend" readopt "$t"
+touch "$d/restarted"
+REX_BLOCK="$WORKER" reject bash "$backend" readopt "$t"
+REX_SERVER=/tmp/other.sock HERDR_TASKS_REX_ENDPOINT='' reject bash "$backend" readopt "$t"
+touch "$d/stopped"
+reject bash "$backend" readopt "$t"
+rm "$d/stopped"
+
+# A process in a recorded block predating the new server prevents adoption even without pi argv.
+STARTED_AT=2099-01-01T00:00:00Z reject bash "$backend" readopt "$t"
+grep -Fq 'predates Rex' "$d/rejected"
+rm "$d/restarted"
+[[ $(bash "$backend" state "$t" work-test) == idle ]]
+reject bash "$backend" prompt "$t" work-test 'prior delivery must still be pending'
+grep -Fq 'prior delivery unconfirmed' "$d/rejected"
+
+# Until relaunched, a restored shell must never receive a prompt.
+touch "$d/restarted"
+export SHELL_PID=$$ REPLACEMENT=block:00000000-0000-7000-8000-000000000005
+# An upgrade is recoverable, but neither compatibility floor may be crossed.
+VERSION=1.0.0 reject bash "$backend" readopt "$t"
+VERSION=1.1.0 REV=30 reject bash "$backend" readopt "$t"
+VERSION=1.1.0 REV=32 bash "$backend" readopt "$t"
+writes=$(wc -l <"$d/writes")
+reject bash "$backend" prompt "$t" work-test 'not for the shell'
+grep -Fq 'awaiting relaunch' "$d/rejected"
+[[ $(wc -l <"$d/writes") == "$writes" ]]
+
+# The root pi now owns the foreground but the restored shell remains Rex's child.
+printf '#!/bin/bash\necho $$ >"$FIXTURE/pi-pid"\n' >"$d/bin/pi"
+bash -c 'export CALLER=$$; exec bash "$@"' _ "$backend" relaunch "$t" coord-test
+[[ $(bash "$backend" state "$t" coord-test) == idle ]]
+
+# Never close a restored worker running another foreground program.
+touch "$d/busy"
+reject bash "$backend" relaunch "$t" work-test
+[[ ! -e "$d/closed" ]]
+rm "$d/busy"
+
+# Continue exactly once in a fresh block with the same conversation directory.
+bash "$backend" relaunch "$t" work-test | jq -e --arg id "$REPLACEMENT" '.block_id == $id' >/dev/null
+[[ -e "$d/closed" && $(<"$d/session-dir") == "$old_dir" ]]
+grep -Fxq -- --continue "$d/worker-argv"
+[[ $(bash "$backend" state "$t" work-test) == idle ]]
+reject bash "$backend" relaunch "$t" work-test
 printf '%s\n' 'backend tests passed'
