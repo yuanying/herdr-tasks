@@ -13,7 +13,7 @@ source "$here/lib/models.sh"
 source "$here/lib/rex-recovery.sh"
 
 usage() {
-  fail 'usage: backend.sh detect | {claim|inspect|check|retire|model-plan|start|spawn|readopt|relaunch|session|state|wait|read|prompt|ack|answer|close-worker|stop} TASK_DIR [args]'
+  fail 'usage: backend.sh detect | {claim|inspect|check|retire|model-plan|start|spawn|relaunch|session|state|wait|read|prompt|ack|answer|close-worker|stop} TASK_DIR [args]'
 }
 
 valid_id() {
@@ -67,7 +67,7 @@ resolve_endpoint() {
 verify_caller() {
   local blocks
   blocks="$(rex block ls -A -q --short=false)" || fail 'cannot verify this terminal on the Rex endpoint'
-  grep -Fxq -- "$REX_BLOCK" <<<"$blocks" || fail 'this terminal is not on the selected Rex endpoint'
+  [[ $(grep -Fxc -- "$REX_BLOCK" <<<"$blocks") == 1 ]] || fail 'this terminal is not unique on the selected Rex endpoint'
 }
 
 instance() {
@@ -87,15 +87,19 @@ require_run() {
     fail 'another backend or host owns this runtime; verify it stopped before retiring'
   resolve_endpoint
   [[ "$(<"$run/endpoint")" == "$endpoint" ]] || fail 'Rex endpoint does not match the claim'
-  if [[ ${1:-} != changed-instance ]]; then verify_instance; fi
   verify_caller
-}
-
-verify_instance() {
-  local current
-  current="$(instance)" || fail 'Rex server unavailable or identity unknown'
-  [[ "$current" == "$(<"$run/instance")" && -f "$active" && "$(<"$active")" == "$run" ]] ||
-    fail 'Rex instance or runtime changed; perform stopped recovery, do not reuse IDs'
+  if [[ -s "$run/root-request" && "$op" != start ]]; then
+    root="$(<"$run/root-request")"
+    load_block "$root"
+    [[ $(session_present) == true ]] || fail 'recorded Rex session not confirmed'
+    verify_block
+    case "$op" in
+      spawn|relaunch|close-worker|answer)
+        [[ "$REX_BLOCK" == "$block" ]] || fail 'operate from the recorded root block' ;;
+    esac
+  elif [[ "$op" != start && "$op" != check ]]; then
+    fail 'root not recorded'
+  fi
 }
 
 load_session() {
@@ -130,11 +134,22 @@ load_block() {
   valid_id block "$block" || fail 'invalid Rex block ID'
 }
 
-verify_block() {
+# A missing worker is recoverable only if it has not moved to another session.
+block_present() {
   local blocks
-  verify_instance
+  [[ -f "$active" && $(<"$active") == "$run" ]] || fail 'runtime changed'
   blocks="$(rex block ls -s "$session" -q --short=false)" || fail 'Rex block membership unknown'
-  [[ $(grep -Fxc -- "$block" <<<"$blocks") == 1 ]] || fail 'block not unique in the recorded session'
+  case $(grep -Fxc -- "$block" <<<"$blocks") in
+    1) return 0 ;;
+    0) blocks="$(rex block ls -A -q --short=false)" || fail 'cannot verify missing block'
+       grep -Fxq -- "$REX_BLOCK" <<<"$blocks" && ! grep -Fxq -- "$block" <<<"$blocks" || fail 'block membership uncertain'
+       return 1 ;;
+    *) fail 'ambiguous block ID' ;;
+  esac
+}
+
+verify_block() {
+  block_present || fail 'block missing from the recorded session'
 }
 
 block_call() { rex block call -s "$session" -b "$block" "$@"; }
@@ -147,20 +162,49 @@ close_block() {
 
 # Root OSC status alone is not liveness: done/error may survive program exit.
 status() {
-  local pid child cwd process result
-  verify_block
-  [[ ! -e "$role/awaiting-relaunch" ]] || fail 'restored shell awaiting relaunch; no pi running'
-  if [[ ! -s "$role/launched/pid" ]]; then echo starting; return; fi
-  pid="$(<"$role/launched/pid")"
-  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || fail 'invalid launch PID'
-  cwd="$(<"$role/cwd")"
-  process="$(block_call process)" || fail 'Rex process unavailable'
-  child="$pid"
-  if [[ -f "$role/launched/shell" ]]; then child="$(<"$role/launched/shell")"; fi
-  jq -e --arg child "$child" --arg pid "$pid" --arg cwd "$cwd" '
-    has("last_exit") and .last_exit == null and (.child.pid | tostring) == $child
-    and (.foreground.pid | tostring) == $pid and .foreground.cwd == $cwd' <<<"$process" >/dev/null ||
-    fail 'cannot confirm the launched pi is the live foreground process in its original cwd'
+  local pid cwd process result app
+  if [[ "$role" == "$run/agents/$root" ]]; then
+    verify_block
+    process="$(block_call process)" || fail 'Rex process unavailable'
+    pid="$(jq -er 'select(has("last_exit") and .last_exit == null) | .foreground.pid | numbers | select(. > 0)' <<<"$process")" ||
+      fail 'unknown root foreground'
+    app="$(jq -er '.foreground.argv0 | strings | select(length > 0)' <<<"$process")" || fail 'unknown root program'
+    case "${app##*/}" in
+      bash|-bash|zsh|-zsh|sh|-sh|fish|-fish) echo stopped; return ;;
+      pi) ;;
+      *) echo foreign; return ;;
+    esac
+    if [[ "$op" == prompt ]]; then
+      [[ $(jq -r '.foreground.cwd' <<<"$process") == "$task" && -d "$role/sessions" ]] &&
+        jq -e --arg dir "$role/sessions" '.sessionDir == $dir' "$task/.pi/settings.json" >/dev/null ||
+        fail 'cannot verify root pi receipt directory'
+    fi
+  else
+    if [[ -f "$role/awaiting-relaunch" ]] || { [[ ! -d "$role/launched" ]] &&
+        compgen -G "$role/before-*" >/dev/null && ! compgen -G "$role/previous.*" >/dev/null; }; then
+      echo stopped; return
+    fi
+    if [[ ! -s "$role/launched/pid" ]]; then echo starting; return; fi
+    pid="$(<"$role/launched/pid")"
+    if ! launch_alive "$role/launched"; then
+      if block_present; then
+        process="$(block_call process)" || fail 'Rex process unavailable'
+        jq -e --arg pid "$pid" '
+          has("foreground") and (.foreground == null or
+            (.foreground.pid == .child.pid and
+              ((.foreground.pid | tostring) == $pid or (.foreground.argv0 // "" | split("/") | last) != "pi")))' <<<"$process" >/dev/null ||
+          fail 'worker block is not an idle shell'
+      fi
+      echo stopped; return
+    fi
+    verify_block
+    cwd="$(<"$role/cwd")"
+    process="$(block_call process)" || fail 'Rex process unavailable'
+    jq -e --arg pid "$pid" --arg cwd "$cwd" '
+      has("last_exit") and .last_exit == null and (.child.pid | tostring) == $pid
+      and (.foreground.pid | tostring) == $pid and .foreground.cwd == $cwd' <<<"$process" >/dev/null ||
+      fail 'cannot confirm the launched pi is the live foreground process in its original cwd'
+  fi
   result="$(block_call program_status)" || fail 'Rex program status unavailable'
   jq -er --arg pid "$pid" '
     .records | if type != "array" then error("unknown Rex program status") else . end
@@ -190,11 +234,10 @@ start_rex() {
     fi
   fi
   local launcher=(/bin/bash "$here/lib/rex-pi.sh" "$role" "$cwd")
-  if [[ "$op" == relaunch && "$name" == "$root" ]]; then launcher+=(--restored-shell); fi
   launcher+=("$pi" --model "$model")
   if [[ -n "$thinking" ]]; then launcher+=(--thinking "$thinking"); fi
   if [[ "$op" == relaunch ]]; then launcher+=(--continue); fi
-  if [[ "$op" == spawn || ( "$op" == relaunch && "$name" != "$root" ) ]]; then
+  if [[ "$op" != start ]]; then
     launcher+=(--session-dir "$role/sessions")
   else
     # Root sessionDir is read before trust; ignore other project resources.
@@ -202,7 +245,6 @@ start_rex() {
   fi
   if [[ "$op" == relaunch ]]; then relaunch_rex; fi
   local command=(--env "HERDR_TASKS_REX_ENDPOINT=$endpoint" -- "${launcher[@]}")
-  verify_instance
   if [[ "$op" == start ]]; then
     printf '%s\n' "$name" >"$run/root-request"
     created="$(rex new --json "$name" --cwd "$cwd" --shell=none "${command[@]}")" ||
@@ -305,15 +347,6 @@ case "$op" in
     fi
     printf 'agent: %s\nmodel: %s\n' "$selected_agent" "$selected_model"
     ;;
-  readopt)
-    [[ $# == 0 || ( $# == 1 && "$1" == --check ) ]] || usage
-    if [[ $# == 0 ]]; then
-      lock
-    else
-      [[ ! -e "$state_dir/lock" ]] || fail 'runtime locked; cannot check recovery'
-    fi
-    readopt "$@"
-    ;;
   start|spawn|relaunch)
     lock; require_run
     saved_agent='' saved_model='' saved_thinking=''
@@ -321,19 +354,17 @@ case "$op" in
       [[ $# -ge 1 ]] || usage
       prepare_relaunch "$1"
     fi
-    if [[ "$op" == start || ( "$op" == relaunch && "$1" == "$root" ) ]]; then
+    if [[ "$op" == start ]]; then
       [[ $# -ge 1 && ( "$1" == coord-* || "$1" == supervisor ) ]] || usage
-      [[ "$op" == relaunch || ! -e "$run/root-request" ]] || fail 'session start already reserved; do not retry'
+      [[ ! -e "$run/root-request" ]] || fail 'session start already reserved; do not retry'
       name="$1" cwd="$task" launch_role=coordinator
       if [[ "$name" == supervisor ]]; then launch_role=supervisor; fi
       shift
     else
       if [[ "$op" == spawn ]]; then
         [[ $# -ge 2 ]] || usage
-        load_session
         cwd="$(cd -P -- "$2" && pwd)" || fail 'invalid worker cwd'
       fi
-      [[ "$(session_present)" == true ]] || fail 'recorded Rex session not confirmed'
       if [[ "$1" == work-* ]]; then
         [[ "$cwd" == "$task/worktrees/"* ]] || fail 'worker cwd must be in the task worktrees'
       elif panel_name "$1"; then
@@ -397,10 +428,7 @@ case "$op" in
   session)
     [[ $# == 0 ]] || usage
     require_run
-    [[ -s "$run/session" ]] || fail 'session not recorded'
-    load_session
-    [[ "$(session_present)" == true ]] || fail 'recorded Rex session not confirmed'
-    printf '%s\n' "$(<"$run/session")"
+    printf '%s\n' "$session"
     ;;
   state|wait|read)
     [[ $# == 1 ]] || usage
@@ -411,7 +439,7 @@ case "$op" in
       wait)
         while true; do
           current="$(status)" || fail 'wait stopped: agent state unknown'
-          case "$current" in idle|done|blocked|error) echo "$current"; break ;; esac
+          case "$current" in idle|done|blocked|error|stopped|foreign) echo "$current"; break ;; esac
           sleep 1
         done ;;
     esac
@@ -440,7 +468,7 @@ case "$op" in
     # One write: bracketed paste, then Return. Never split submission into two RPCs.
     payload="$(jq -cn --arg block "$block" --arg data $'\e[200~'"$2"$'\n\n'"$marker"$'\e[201~\r' '{block_id:$block,args:{data:$data}}')"
     printf '%s\n' "$marker" >"$role/pending"
-    verify_instance
+    verify_block
     rex api call -s "$session" com.superlogical.terminal.write "$payload" >/dev/null ||
       fail 'Rex input outcome unknown; do not resend'
     for _ in $(seq 1 30); do
@@ -464,7 +492,7 @@ case "$op" in
     for (( i = 0; i < count; i++ )); do keys+=k; done
     for (( i = 0; i < index; i++ )); do keys+=j; done
     payload="$(jq -cn --arg block "$block" --arg data "$keys"$'\r' '{block_id:$block,args:{data:$data}}')"
-    verify_instance
+    verify_block
     rex api call -s "$session" com.superlogical.terminal.write "$payload" >/dev/null ||
       fail 'Rex input outcome unknown; inspect the dialog, do not answer again blindly'
     for _ in $(seq 1 10); do
@@ -483,13 +511,10 @@ case "$op" in
     ;;
   stop)
     [[ $# == 0 ]] || usage
-    lock; require_run; load_session
-    [[ "$(session_present)" == true ]] || fail 'cannot confirm exact live session; do not interpret as stopped'
+    lock; require_run
     blocks="$(rex block ls -s "$session" -q --short=false)" || fail 'Rex block membership unknown'
     if grep -Fxq -- "$REX_BLOCK" <<<"$blocks"; then fail 'stop requires a console outside the target session'; fi
-    verify_instance
     rex kill "$session" || fail 'Rex stop outcome unknown; verify on the old host'
-    verify_instance
     [[ "$(session_present)" == false ]] || fail 'Rex session removal unconfirmed'
     echo 'Rex session removed; operator must still verify all old processes before retire'
     ;;

@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 
-def check_ancestors(proc, comm, ppid, blocks):
+def check_ancestors(proc, comm, ppid, block_env):
     error = f"cannot read environ for process {proc.name} ({comm!r})"
     # A container entrypoint and its services can have controlling terminals.
     # Stop at init or the first ancestor whose block membership we can inspect.
@@ -24,33 +24,24 @@ def check_ancestors(proc, comm, ppid, blocks):
                 continue
         except (OSError, IndexError, ValueError):
             sys.exit(f"{error}: cannot inspect ancestor {ppid}")
-        if not blocks.isdisjoint(env):
+        if block_env in env:
             sys.exit(f"{error}: ancestor {ppid} in a recorded block")
         return
     sys.exit(f"{error}: ancestor depth limit exceeded")
 
 
-# pi replaces its argv with its title. Restored shells inherit the same block ID,
-# so the environment alone does not distinguish them from surviving processes.
-agents = Path(sys.argv[1])
-started = datetime.fromisoformat(sys.argv[2].replace("Z", "+00:00"))
+timestamp, shell, block = sys.argv[1:]
+started = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
 if started.tzinfo is None:
     sys.exit("missing time zone in Rex start time")
-candidate, root_child, root_block = sys.argv[3:]
-root_visible = False
-blocks = set()
-pids = set()
-for role in agents.iterdir():
-    blocks.add(b"REX_BLOCK=" + (role / "block").read_bytes().strip())
-    pid = role / "launched/pid"
-    if pid.exists():
-        pids.add(int(pid.read_text()))
+shell_visible = False
+block_env = os.fsencode("REX_BLOCK=" + block)
 
 # /proc/stat btime loses the fractional second, which can make a shell restored
 # immediately after startup look older than Rex. Use the boot clock instead.
 boot = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
 ticks = os.sysconf("SC_CLK_TCK")
-cutoff = int(started.timestamp())
+cutoff = started.timestamp()
 for proc in Path("/proc").iterdir():
     if not proc.name.isdecimal():
         continue
@@ -63,14 +54,10 @@ for proc in Path("/proc").iterdir():
         if boot + int(fields[19]) / ticks >= cutoff:
             # A PID namespace may hide every old process. Require a positive
             # witness from the host before treating the scan as complete.
-            if proc.name == root_child:
+            if proc.name == shell:
                 env = (proc / "environ").read_bytes().split(b"\0")
-                root_visible = os.fsencode("REX_BLOCK=" + root_block) in env
-            if proc.name == candidate:
-                print(candidate)
+                shell_visible = block_env in env
             continue
-        if int(proc.name) in pids:
-            sys.exit(f"recorded PID {proc.name} predates Rex")
         try:
             env = (proc / "environ").read_bytes().split(b"\0")
         except PermissionError:
@@ -79,14 +66,14 @@ for proc in Path("/proc").iterdir():
             uid = next(line.split()[1] for line in status if line.startswith(b"Uid:"))
             if int(uid) == os.getuid() and proc.name != "1":
                 comm = head.split(b"(", 1)[1]
-                check_ancestors(proc, comm, int(fields[1]), blocks)
+                check_ancestors(proc, comm, int(fields[1]), block_env)
             continue
-        if not blocks.isdisjoint(env):
+        if block_env in env:
             sys.exit(f"process {proc.name} in a recorded block predates Rex")
     except (FileNotFoundError, ProcessLookupError):
         # Only ignore a process that really disappeared during enumeration.
         if proc.exists():
             raise
 
-if not root_visible:
-    sys.exit("cannot inspect host processes: restored root child not verified")
+if not shell_visible:
+    sys.exit("cannot inspect host processes: worker shell not verified")

@@ -27,121 +27,56 @@ configure_root() {
   mv -- "$tmp" "$settings"
 }
 
-require_root_block() {
-  root="$(<"$run/root-request")"
-  load_block "$root"
-  [[ "$block" == "$REX_BLOCK" ]] || fail 'run recovery from the recorded root block'
-  local blocks
-  blocks="$(rex block ls -s "$session" -q --short=false)" || fail 'cannot list restored blocks'
-  [[ $(grep -Fxc -- "$block" <<<"$blocks") == 1 ]] || fail 'recorded root block not uniquely restored'
-}
-
-# An OSC resume record identifies the conversation, not just the program.
-root_conversation() {
-  local pid="$1" id files
-  id="$(block_call program_resume_records | jq -er --arg pid "$pid" --arg dir "$role/sessions" '
-    [.records[] | select(.program == "pi" and (.owner.pid | tostring) == $pid)]
-    | select(length == 1) | .[0].command
-    | select(. == ["pi", "--session", .[-1]] or . == ["pi", "--session-dir", $dir, "--session", .[-1]])
-    | .[-1] | strings')" || return 1
-  valid_id session "session:$id" || return 1
-  files=("$role/sessions/"*"_$id.jsonl")
-  [[ ${#files[@]} == 1 && -f "${files[0]}" && ! -L "${files[0]}" ]] || return 1
-  jq -en --arg id "$id" 'input | .type == "session" and .id == $id' "${files[0]}" >/dev/null
-}
-
-readopt() {
-  local old server info started agent archive item seen=' ' process candidate='' adopted child
-  require_run changed-instance
-  old="$(<"$run/instance")"
-  info="$(rex api call server.status)" || fail 'cannot identify Rex server'
-  server="$(jq -er '.instance_id | strings' <<<"$info")"
-  started="$(jq -er '.started_at | strings' <<<"$info")" || fail 'unknown Rex start time'
-  [[ "$old" =~ ^[a-zA-Z0-9_-]+$ && "$server" =~ ^[a-zA-Z0-9_-]+$ && "$old" != "$server" ]] || fail 'expected a changed Rex instance'
-  require_version
-  require_root_block
-  [[ $(session_present) == true ]] || fail 'recorded Rex session not confirmed'
-  for agent in "$run"/agents/*; do
-    load_block "${agent##*/}"
-    [[ "$seen" != *" $block "* ]] || fail 'ambiguous recorded block'
-    seen+="$block "
-    [[ ! -e "$agent/before-$old" ]] || fail 'partial readoption; inspect before stopped recovery'
-  done
-  load_block "$root"
-  [[ $(<"$role/cwd") == "$task" && -d "$role/sessions" ]] || fail 'invalid root cwd or conversation directory'
-  process="$(block_call process)" || fail 'cannot inspect restored root'
-  child="$(jq -er '.child.pid | numbers' <<<"$process")" || fail 'cannot inspect host processes: unknown root child'
-  if [[ ${1:-} != --check ]] && jq -e --arg cwd "$task" 'has("last_exit") and .last_exit == null and .foreground.cwd == $cwd
-      and .foreground.argv0 == "pi"' <<<"$process" >/dev/null; then
-    candidate="$(jq -r '.foreground.pid' <<<"$process")"
-    if [[ ! "$child" =~ ^[1-9][0-9]*$ || ! "$candidate" =~ ^[1-9][0-9]*$ ]] || ! root_conversation "$candidate"; then
-      candidate=''
-    fi
+# Compare Linux clock ticks, not wall time. Old launches recorded only a PID.
+launch_alive() {
+  local pid stat fields start
+  pid="$(<"$1/pid")" || fail 'missing launch PID'
+  [[ "$pid" =~ ^[1-9][0-9]*$ && -r /proc/self/stat ]] || fail 'invalid launch PID or missing procfs'
+  [[ -d "/proc/$pid" ]] || return 1
+  stat="$(<"/proc/$pid/stat")" || fail 'cannot inspect launch PID'
+  read -ra fields <<<"${stat##*) }"
+  [[ "${fields[19]:-}" =~ ^[0-9]+$ ]] || fail 'invalid process start time'
+  if [[ -f "$1/starttime" ]]; then
+    start="$(<"$1/starttime")"
+    [[ "$start" =~ ^[0-9]+$ ]] || fail 'invalid launch start time'
+    [[ "$start" == "${fields[19]}" ]] || return 1
   fi
-  adopted="$(/usr/bin/python3 -I "$here/lib/check-rex-processes.py" "$run/agents" "$started" "$candidate" "$child" "$block")" ||
-    fail 'old processes present or inspection failed; perform stopped recovery'
-  [[ $(instance) == "$server" && $(<"$active") == "$run" ]] || fail 'Rex changed during recovery'
-  if [[ ${1:-} == --check ]]; then echo 'recovery preflight passed'; return; fi
-  configure_root
-  # Publish the instance last. Any partial archive prevents a blind retry.
-  for agent in "$run"/agents/*; do
-    archive="$agent/before-$old"
-    mkdir -- "$archive"
-    for item in launched pending awaiting-relaunch; do
-      if [[ -e "$agent/$item" ]]; then mv -- "$agent/$item" "$archive/"; fi
-    done
-    if [[ "$agent" == "$role" && -n "$adopted" ]]; then
-      mkdir -- "$agent/launched"
-      printf '%s\n' "$child" >"$agent/launched/shell"
-      printf '%s\n' "$adopted" >"$agent/launched/pid"
-    else
-      printf '%s\n' "$server" >"$agent/awaiting-relaunch"
-    fi
-  done
-  printf '%s %s -> %s\n' "$(date -u +%FT%TZ)" "$old" "$server" >>"$run/readopted"
-  printf '%s\n' "$server" >"$run/next-instance"
-  mv -- "$run/next-instance" "$run/instance"
-  if [[ -n "$adopted" ]]; then echo "$root adopted"; else echo "$root awaiting relaunch"; fi
 }
 
 prepare_relaunch() {
-  require_root_block
-  if [[ "$1" != "$root" ]]; then
-    # Only the relaunched coordinator may replace a worker's restored shell.
-    local current
-    current="$(status)" || fail 'cannot verify coordinator'
-    [[ "$current" != starting ]] || fail 'coordinator not running'
-    load_block "$1"
-  fi
-  [[ -s "$role/awaiting-relaunch" && $(<"$role/awaiting-relaunch") == "$(<"$run/instance")" && ! -e "$role/launched" ]] ||
-    fail 'role not awaiting relaunch; do not retry an uncertain start'
+  [[ "$1" == work-* ]] || panel_name "$1" || usage
+  load_block "$1"
+  local recorded
+  for recorded in "$run"/agents/*/block; do
+    [[ "$recorded" == "$role/block" || $(<"$recorded") != "$block" ]] || fail 'ambiguous recorded block'
+  done
+  [[ $(status) == stopped ]] || fail 'only stopped workers can be relaunched'
   cwd="$(<"$role/cwd")"
   [[ -d "$role/sessions" && $(cd -P -- "$cwd" && pwd) == "$cwd" ]] || fail 'original conversation directory or cwd missing'
 }
 
 relaunch_rex() {
-  local process shell foreground
-  verify_block
-  process="$(block_call process)" || fail 'cannot inspect restored shell'
-  shell="$(jq -er 'select(has("last_exit") and .last_exit == null) | .child.pid' <<<"$process")"
-  foreground="$(jq -er '.foreground.pid' <<<"$process")"
-  [[ "$shell" =~ ^[1-9][0-9]*$ && $(<"/proc/$shell/comm") =~ ^-?(zsh|bash)$ ]] || fail 'expected restored shell'
-  if [[ "$name" == "$root" ]]; then
-    [[ "$shell" == "$PPID" && ( "$foreground" == "$$" || "$foreground" == "$shell" ) ]] || fail 'invoke directly from the restored root shell'
-    [[ "$cwd" == "$task" ]] || fail 'unexpected root cwd'
-    configure_root
-    cd -P -- "$cwd"
-    export HERDR_TASKS_REX_ENDPOINT="$endpoint"
-    verify_instance
-    rm -- "$role/awaiting-relaunch"
-    # Consume the one-shot reservation before dropping the lock for interactive pi.
-    rmdir -- "$state_dir/lock"
-    trap - EXIT INT TERM
-    exec "${launcher[@]}"
+  local process shell foreground started archive item launch
+  for launch in "$role/launched" "$role"/before-*/launched; do
+    if [[ -f "$launch/pid" ]] && launch_alive "$launch"; then fail 'recorded worker PID still alive'; fi
+  done
+  if block_present; then
+    process="$(block_call process)" || fail 'cannot inspect restored shell'
+    shell="$(jq -er 'select(has("last_exit") and .last_exit == null) | .child.pid' <<<"$process")"
+    foreground="$(jq -er '.foreground.pid' <<<"$process")"
+    [[ "$shell" =~ ^[1-9][0-9]*$ && $(<"/proc/$shell/comm") =~ ^-?(zsh|bash)$ ]] || fail 'expected restored shell'
+    [[ "$foreground" == "$shell" ]] || fail 'worker block is not an idle shell'
+    grep -zFxq -- "REX_BLOCK=$block" "/proc/$shell/environ" || fail 'cannot verify worker shell on the host'
+    started="$(rex api call server.status | jq -er '.started_at | strings')" || fail 'unknown Rex start time'
+    /usr/bin/python3 -I "$here/lib/check-rex-processes.py" "$started" "$shell" "$block" ||
+      fail 'old processes present or inspection failed'
+    [[ $(block_call process | jq -er '.foreground.pid') == "$shell" ]] || fail 'worker foreground changed'
+    close_block >/dev/null
   fi
-  [[ "$foreground" == "$shell" && "$block" != "$REX_BLOCK" ]] || fail 'worker block is not an idle shell'
-  grep -zFxq -- "REX_BLOCK=$block" "/proc/$shell/environ" || fail 'cannot verify worker shell on the host'
-  verify_instance
-  rm -- "$role/awaiting-relaunch"
-  close_block >/dev/null
+  # Consume the old block ID before requesting a new one. A lost reply must
+  # leave the role unaddressable rather than invite a second launch.
+  archive="$(mktemp -d "$role/previous.XXXXXXXX")"
+  for item in block launched pending awaiting-relaunch; do
+    if [[ -e "$role/$item" ]]; then mv -- "$role/$item" "$archive/"; fi
+  done
 }

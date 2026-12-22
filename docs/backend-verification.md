@@ -52,7 +52,7 @@ devbox コンテナでは 03:00:13 起動の PID 1（`/bin/bash /bin/entrypoint.
 - 専用サーバーだけを SIGTERM で停止し、同じ state-dir で再起動。復元した block は child・前景とも zsh（PID 112151）。そこで **`pi --continue`** を実行すると、child は zsh のまま、前景が pi（PID 112513、`argv0: pi`）になった。再開記録の保存先と UUID は停止前と一致した。
 - 復帰後に別の入力を送信。指定先の JSONL は 1 ファイルで、ヘッダーの ID は上記 UUID、停止前の user メッセージと復帰後の user メッセージの両方が入っていた。専用サーバーを止め、一時環境を削除した。
 
-`readopt` と `relaunch` の一連の操作と上位版の受け入れは `scripts/test-backend.sh` の偽 Rex で確認した。実機での再起動を伴う通し検証や上位版の実測ではない。
+復元された root からの worker の `relaunch`と上位版の受け入れは `scripts/test-backend.sh` の偽 Rex で確認した。実機での再起動を伴う通し検証や上位版の実測ではない。
 
 ## Rex での poteto-mode の実測（2026-12-21）
 
@@ -136,6 +136,6 @@ rex --autostart=false -S "$HERDR_TASKS_REX_ENDPOINT" block call -s "$TASK_SESSIO
 
 1. `isolated-console` から `"$B" stop "$T"`。専用 endpoint の `rex ls --json` で記録した ID が無いことを確認し、移動・detach した block やバックグラウンドプロセスが残っていないことを確認する。次に `"$B" retire "$T" --verified-stopped`。`$T/TASK.md` と `$T/worktrees/demo` を残す。
 2. `isolated-console` で `"$B" claim "$T" --verified-stopped` → `"$B" start "$T" coord-isolated` を実行し、別の session ID が生成され、既存の記録が残ることを確認する。
-3. レシート不明、通信不能、または server.instance_id 変化を起こした場合の再送・起動拒否は自動モックで検証する。実機でも確認する場合、専用サーバーを **元のシェルで控えた PID** に `kill -TERM "$rex_pid"; wait "$rex_pid"` して終了させ、同じソケットに別のサーバーを起動する。新サーバーで初期 console を作り直して、旧 active claim からの state/stop/start が拒否されることを見る。接続エラーを停止証明として retire しない。
+3. レシート不明や通信不能での再送・起動拒否と、instance が変わっても同じ session・root block を使えることは自動モックで検証する。接続エラーを停止証明として retire しない。
 
 最後は各自が作った専用 Rex のみを終了する。元のシェルで Rex の PID を `wait` した後、一時データを削除してよい。既存セッションや外部ホストの起動・停止はこの手順に含めない。
