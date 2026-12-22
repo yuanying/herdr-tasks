@@ -40,3 +40,7 @@ Herdr は任意の cwd を持つ tab を既存 workspace に追加できる。wo
   `git worktree` と tab lifecycle を組み合わせて管理する必要がある。
 - worker tab の ID と worktree path を記録しないと安全に再開・片付けできないため、
   PROGRESS.md の状態管理が重要になる。
+
+## Related ADRs
+
+- Related: [ADR-0013 端末のバックエンドを Rex に限定する](0013-rex-only.md) — 1 タスクに集約する方針を維持し、workspace と tab を Rex の session と window に変更する。

@@ -1,7 +1,7 @@
 # 0008. 停止したタスクを別のターミナルバックエンドで復旧する
 
 - Date: 2026-12-19
-- Status: Proposed
+- Status: Superseded by ADR-0013
 
 ## Context
 
@@ -31,6 +31,8 @@ Rex は CLI と server API で完全 ID を返し、所属・端末プロセス�
 - 両方を並行に操作し supervisor が横断する: 複数の現用実体を調停する必要があり、停止を境界とする今回の運用に不要。
 
 ## Related ADRs
+
+- Superseded by: [ADR-0013 端末のバックエンドを Rex に限定する](0013-rex-only.md) — バックエンド間の復旧を廃止し、稼働枠と停止確認は Rex で維持する。
 
 - Related: [ADR-0012 Rex が復元した端末を照合し、同じ稼働枠で役ごとの会話を続ける](0012-readopt-restored-rex-sessions.md) — 同じ Rex 稼働枠の復元に限る例外を扱う。
 - Related: [ADR-0003 coordinator セッションの復旧](0003-coordinator-session-recovery.md) — 論理的な記録から再開する方針を継承する。

@@ -62,3 +62,7 @@
 - coordinator が worker の報告を鵜呑みにせず検証するぶん、coordinator の作業量は増えるが、未完了のまま完了扱いされる事故を防げる。
 - push と PR を含めないため、成果を外部に出す判断は必ず人が行う。その代わり、完遂後に人の操作が一手間残る。
 - 呼び出し元が git リポジトリ外にいる場合、coordinator の cwd はリポジトリではなくなるため、単一リポジトリ案件でも worker 相当の worktree を別途作る経路が必要になる。
+
+## Related ADRs
+
+- Related: [ADR-0013 端末のバックエンドを Rex に限定する](0013-rex-only.md) — 旧構成からの変更。

@@ -1,32 +1,32 @@
 # herdr-tasks
 
-herdr の workspace / worktree を使って、与えられたタスクを
+Rex の session / worktree を使って、与えられたタスクを
 完遂まで面倒を見る Coding Agent 向けスキル。
 
-タスクを受け取ったら **1 タスク = 1 workspace** の専用 workspace を作り、その root tab に
-常駐する **coordinator** にタスク完遂までの責任を持たせる。作業対象ごとに同じ workspace 内へ
-リポジトリ別の worktree tab を作って **worker** を立て、coordinator がそれらを取りまとめる。
+タスクを受け取ったら **1 タスク = 1 session** の専用 session を作り、その root window に
+常駐する **coordinator** にタスク完遂までの責任を持たせる。作業対象ごとに同じ session 内へ
+リポジトリ別の worktree window を作って **worker** を立て、coordinator がそれらを取りまとめる。
 タスクが増えたら、全タスクを束ねる **supervisor** を 1 つだけ常駐させ、一覧とタスク横断の
 関係を持たせる。
 
-herdr に加え、Rex 上では session / window と pi を使える。タスクの記録と Git worktree は共通で、確認して停止した後に別バックエンドから復旧する。[動作要件・起動・切替](docs/backends.md)を参照。
+Rex の session / window と pi を使う。[動作要件・起動・復旧](docs/backends.md)を参照。
 
 ## 何が起きるか
 
 ```
-呼び出し元 (現在の pane、または supervisor)
+呼び出し元 (現在の block、または supervisor)
   │  タスク仕様書を書き、coordinator を起動して手を引く
   ▼
-task workspace
-  ├─ coordinator root tab (タスクディレクトリ)
-  ├─ worker tab (リポジトリ A の worktree)
-  └─ worker tab (リポジトリ B の worktree)
+task session
+  ├─ coordinator root window (タスクディレクトリ)
+  ├─ worker window (リポジトリ A の worktree)
+  └─ worker window (リポジトリ B の worktree)
 
-herdr-supervisor workspace (全体で 1 つ)
-  └─ supervisor root tab (supervisor ディレクトリ)
+herdr-supervisor session (全体で 1 つ)
+  └─ supervisor root window (supervisor ディレクトリ)
        │  聞かれたときだけ全タスクを読む。取り次ぎ・立て直しはユーザー確認後
-       ├─▶ task workspace A の coordinator
-       └─▶ task workspace B の coordinator
+       ├─▶ task session A の coordinator
+       └─▶ task session B の coordinator
 ```
 
 タスクの状態はすべて固定パスのタスクディレクトリに残る。
@@ -58,8 +58,8 @@ supervisor の記録は、タスクディレクトリの親の外にある専用
 ```
 
 - coordinator の cwd は常にタスクディレクトリであり、**coordinator は実装しない。**
-  対象が 1 リポジトリでも、それが呼び出し元のリポジトリでも、必ず worker tab を作る。
-- 複数リポジトリでも workspace は増やさず、リポジトリ別 tab としてまとめる。
+  対象が 1 リポジトリでも、それが呼び出し元のリポジトリでも、必ず worker window を作る。
+- 複数リポジトリでも session は増やさず、リポジトリ別 window としてまとめる。
 - coordinator と worker は別プロセスであり、会話文脈は引き継がれない。渡せるのはファイルのパスだけである。
   そのためタスク仕様書 `TASK.md` の質がそのままタスクの成否を左右する。
 - 完遂の定義は「実装 + テスト通過 + コミット + push + PR」まで。PR は作業単位ごとに、
@@ -93,21 +93,21 @@ cd "$(ghq root)/github.com/yuanying/herdr-tasks"
 ## 使い方
 
 Coding Agent に `herdr-tasks` スキルを使うよう伝える。以降はスキルが、タスク名の決定から
-仕様書の作成、対象リポジトリの特定、workspace の作成、coordinator の起動までを行う。
+仕様書の作成、対象リポジトリの特定、session の作成、coordinator の起動までを行う。
 
-起動後、進捗は coordinator が持つ。様子を見るときは coordinator の pane を覗く。
+起動後、進捗は coordinator が持つ。様子を見るときは coordinator の block を覗く。
 
 ```bash
-herdr agent list
-herdr agent attach <coordinator の agent 名>
+~/.agents/skills/herdr-tasks/scripts/backend.sh inspect <タスクディレクトリ>
+~/.agents/skills/herdr-tasks/scripts/backend.sh read <タスクディレクトリ> <coordinator 名>
 ```
 
 全タスクをまとめて見たいときは「supervisor を起動して」と伝える（`herdr-supervisor` スキル）。
-すでに選択中のバックエンドで起動していれば、その workspace / session を教えてくれる。以降は supervisor に「いまの状況は？」と聞く。新しいタスクも supervisor に頼めば、
+すでに同じ Rex サーバーで起動していれば、その session を教えてくれる。以降は supervisor に「いまの状況は？」と聞く。新しいタスクも supervisor に頼めば、
 タスク横断の関係を洗ったうえで起動する。
 
 ```bash
-herdr agent attach supervisor
+~/.agents/skills/herdr-tasks/scripts/backend.sh read ~/.local/state/herdr-supervisor supervisor
 ```
 
 ### poteto-mode との連携（任意）
@@ -126,11 +126,10 @@ herdr agent attach supervisor
 | `worker.md` | worker が読む手順書 |
 | `harness/poteto-mode.md` | poteto-mode と herdr-tasks の連携手順 |
 | `supervisor.md` | supervisor が読む手順書 |
-| `skills/herdr-supervisor/SKILL.md` | supervisor を起動する別スキル。起動済みならその workspace を案内する |
+| `skills/herdr-supervisor/SKILL.md` | supervisor を起動する別スキル。起動済みならその session を案内する |
 | `scripts/install-skill.sh` | `herdr-tasks` と `herdr-supervisor` の symlink を張る |
-| `scripts/prompt-agent.sh` | agent の入力待ちとプロンプト着弾を判定する |
-| `scripts/answer-agent.sh` | herdr の worker の pi ダイアログに、coordinator が決めた選択肢で答える |
-| `scripts/lib/pi-dialog.sh` | 画面の pi ダイアログから選択肢の位置を割り出す（herdr / Rex 共通） |
+| `scripts/backend.sh` | Rex の稼働枠、起動、対話、復旧を管理する |
+| `scripts/lib/pi-dialog.sh` | 画面の pi ダイアログから選択肢の位置を割り出す |
 | `scripts/write-task-agents.sh` | タスクディレクトリに `AGENTS.md` / `CLAUDE.md` を生成する |
 | `scripts/write-supervisor-agents.sh` | supervisor ディレクトリに `AGENTS.md` / `CLAUDE.md` を生成する |
 | `scripts/lib/agents-entry.sh` | 2 つの入口生成が共有する処理 |
@@ -146,13 +145,13 @@ herdr agent attach supervisor
 | 用途 | 例 |
 |---|---|
 | タスク名 | `#42-add-retry-to-uploader` |
-| coordinator workspace | `#42-add-retry-to-uploader` |
-| worker tab | `herdr` |
+| coordinator session | `coord-42-add-retry` |
+| worker window | `work-42-add-retry` |
 | ブランチ | `issue-42-add-retry-to-uploader` |
 | タスクディレクトリ | `~/.local/state/herdr-tasks/#42-add-retry-to-uploader/` |
-| agent 名 | `coord-42-add-retry` / `work-42-herdr` |
-| supervisor | workspace `herdr-supervisor` / agent `supervisor` / `~/.local/state/herdr-supervisor/` |
+| agent 名 | `coord-42-add-retry` / `work-42-add-retry` |
+| supervisor | session `supervisor` / agent `supervisor` / `~/.local/state/herdr-supervisor/` |
 
-詳細は [`SKILL.md`](SKILL.md) を参照。設計の背景と判断の理由は
-[`docs/adr/0001-herdr-tasks-skill-architecture.md`](docs/adr/0001-herdr-tasks-skill-architecture.md) にある。
+詳細は [`SKILL.md`](SKILL.md) を参照。設計の経緯は [ADR 0001](docs/adr/0001-herdr-tasks-skill-architecture.md)、
+Rex 専用とする決定は [ADR 0013](docs/adr/0013-rex-only.md) にある。
 supervisor については [`docs/adr/0006-supervisor-across-tasks.md`](docs/adr/0006-supervisor-across-tasks.md) を参照。
