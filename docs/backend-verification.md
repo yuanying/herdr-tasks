@@ -18,6 +18,9 @@ Linux 上の Rex 1.0.1 / API revision 31 の既存ログと稼働中の端末を
 - penelope の session と root block の完全 ID は再起動前の記録と一致した。一方、記録した pi は PID 66018。復元後の `block call … process` では child は 03:00:29 起動の zsh（PID 600）、前景は 03:00:43 起動の pi（PID 2980）。後者の会話は通常の pi 保存先に新規作成され、管理用の会話は 02:54:03 以降更新されていない。ホスト自体は再起動していない。
 - 管理 pi（PID 20092）の `/proc/<pid>/cmdline` は `pi` だけになり、`/proc/<pid>/environ` には `REX_BLOCK` が残っていた。復元後のシェルも同じ値を持つため、プロセスの開始時刻と `server.status.started_at` を秒単位で比較する。同じ秒内の前後やホスト時計の変更は判別できない。`started_at` がサーバープロセスの起動時刻か復元完了時刻かは未確認で、後者なら先に起動した復元 zsh を旧プロセスと判定して復旧を拒否する場合がある。疑わしければ運用者が停止を確認して稼働枠を作り直す。
 
+- penelope の復元後に `readopt --check` を実行すると、Rex より前の 03:00:24 に起動した `devbox-proxyd`（PID 403、PPID 1、同じ UID 501）で検査が止まった。capability 付きで non-dumpable のため、`/proc/403/environ` は root 所有（`-r--------`）で読めなかった。Rex の block は制御端末を持つため、同じ UID で環境を読めない未記録のプロセスは、制御端末がない場合（`tty_nr = 0`）だけ除外する。
+- 限界: 旧 block で起動した non-dumpable なプロセスが `setsid` などで制御端末を外して残っていても、PID の記録がなければ見逃す。
+
 ### 専用サーバーでの自動再開の実験
 
 同日、運用中の Rex とは別に Linux の一時 HOME、専用ソケット、専用 state-dir、専用 init.lua で Rex 1.0.1 を起動した。`rex.set("resume.trust.pi.flags.--session-dir", "keep")` を指定し、同じ設定の `rex config check` は `--session-dir kept (init.lua:1)` を表示した。

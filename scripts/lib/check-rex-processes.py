@@ -33,7 +33,8 @@ for proc in Path("/proc").iterdir():
         continue
     try:
         # comm can contain spaces and ')'. Field 22 is starttime in clock ticks.
-        fields = (proc / "stat").read_bytes().rsplit(b")", 1)[1].split()
+        head, tail = (proc / "stat").read_bytes().rsplit(b")", 1)
+        fields = tail.split()
         if fields[0] == b"Z":
             continue
         if boot + int(fields[19]) / ticks >= cutoff:
@@ -53,8 +54,11 @@ for proc in Path("/proc").iterdir():
             # Non-dumpable processes may have root-owned proc files.
             status = (proc / "status").read_bytes().splitlines()
             uid = next(line.split()[1] for line in status if line.startswith(b"Uid:"))
-            if int(uid) == os.getuid():
-                raise
+            # Rex blocks have a controlling pty (field 7, tty_nr). Detached
+            # services need not expose their environment for recovery.
+            if int(uid) == os.getuid() and int(fields[4]) != 0:
+                comm = head.split(b"(", 1)[1]
+                sys.exit(f"cannot read environ for process {proc.name} ({comm!r})")
             continue
         if not blocks.isdisjoint(env):
             sys.exit(f"process {proc.name} in a recorded block predates Rex")
