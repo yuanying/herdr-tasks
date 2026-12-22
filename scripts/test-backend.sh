@@ -360,6 +360,8 @@ if [[ $(uname -s) != Linux ]]; then
   exit 0
 fi
 
+/usr/bin/python3 -I "${backend%/*}/test-rex-processes.py"
+
 # A restart alone grants no authority: require a different instance, root and restored session.
 export REX_BLOCK="$ROOT"
 t="$d/recovery"

@@ -7,6 +7,29 @@ from datetime import datetime
 from pathlib import Path
 
 
+def check_ancestors(proc, comm, ppid, blocks):
+    error = f"cannot read environ for process {proc.name} ({comm!r})"
+    # A container entrypoint and its services can have controlling terminals.
+    # Stop at init or the first ancestor whose block membership we can inspect.
+    for _ in range(64):
+        if ppid == 1:
+            return
+        parent = proc.parent / str(ppid)
+        try:
+            stat = (parent / "stat").read_bytes().rsplit(b")", 1)[1].split()
+            try:
+                env = (parent / "environ").read_bytes().split(b"\0")
+            except PermissionError:
+                ppid = int(stat[1])
+                continue
+        except (OSError, IndexError, ValueError):
+            sys.exit(f"{error}: cannot inspect ancestor {ppid}")
+        if not blocks.isdisjoint(env):
+            sys.exit(f"{error}: ancestor {ppid} in a recorded block")
+        return
+    sys.exit(f"{error}: ancestor depth limit exceeded")
+
+
 # pi replaces its argv with its title. Restored shells inherit the same block ID,
 # so the environment alone does not distinguish them from surviving processes.
 agents = Path(sys.argv[1])
@@ -33,7 +56,8 @@ for proc in Path("/proc").iterdir():
         continue
     try:
         # comm can contain spaces and ')'. Field 22 is starttime in clock ticks.
-        fields = (proc / "stat").read_bytes().rsplit(b")", 1)[1].split()
+        head, tail = (proc / "stat").read_bytes().rsplit(b")", 1)
+        fields = tail.split()
         if fields[0] == b"Z":
             continue
         if boot + int(fields[19]) / ticks >= cutoff:
@@ -53,8 +77,9 @@ for proc in Path("/proc").iterdir():
             # Non-dumpable processes may have root-owned proc files.
             status = (proc / "status").read_bytes().splitlines()
             uid = next(line.split()[1] for line in status if line.startswith(b"Uid:"))
-            if int(uid) == os.getuid():
-                raise
+            if int(uid) == os.getuid() and proc.name != "1":
+                comm = head.split(b"(", 1)[1]
+                check_ancestors(proc, comm, int(fields[1]), blocks)
             continue
         if not blocks.isdisjoint(env):
             sys.exit(f"process {proc.name} in a recorded block predates Rex")
