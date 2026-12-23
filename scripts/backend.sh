@@ -162,6 +162,24 @@ close_block() {
   rex api call -s "$session" block.close "$payload" || fail 'worker close outcome unknown; inspect the old session'
 }
 
+verify_root_receipts() {
+  local pid="$1" launch="$role/launched" records
+  records="$(block_call program_resume_records)" || fail 'root resume records unavailable; no input sent'
+  # A new pi has no resume command until its first prompt is persisted.
+  if jq -e '.records == []' <<<"$records" >/dev/null; then
+    # Never accept the legacy worker PID-file timestamp heuristic for root.
+    [[ -s "$launch/pid" && $(<"$launch/pid") == "$pid" && -s "$launch/starttime" ]] &&
+      launch_alive "$launch" ||
+      fail 'root pi has not reported its session and its launch cannot be verified; send a message by hand; no input sent'
+    return
+  fi
+  jq -e --arg pid "$pid" --arg dir "$role/sessions" '
+    [.records[] | select(.program == "pi" and (.owner.pid | tostring) == $pid)]
+    | length == 1 and (.[0].command | .[0] == "pi" and
+        [indices("--session-dir")[] as $i | .[$i+1]] == [$dir])' <<<"$records" >/dev/null ||
+    fail 'cannot verify root pi receipt directory from foreground resume record; no input sent'
+}
+
 # Root OSC status alone is not liveness: done/error may survive program exit.
 status() {
   local pid cwd process result app
@@ -177,12 +195,9 @@ status() {
       *) echo foreign; return ;;
     esac
     if [[ "$op" == prompt ]]; then
-      [[ $(jq -r '.foreground.cwd' <<<"$process") == "$task" && -d "$role/sessions" ]] &&
-        block_call program_resume_records | jq -e --arg pid "$pid" --arg dir "$role/sessions" '
-          [.records[] | select(.program == "pi" and (.owner.pid | tostring) == $pid)]
-          | length == 1 and (.[0].command | .[0] == "pi" and
-              [indices("--session-dir")[] as $i | .[$i+1]] == [$dir])' >/dev/null ||
-        fail 'cannot verify root pi receipt directory from foreground resume record; no input sent'
+      [[ $(jq -r '.foreground.cwd' <<<"$process") == "$task" && -d "$role/sessions" ]] ||
+        fail 'cannot verify root pi working directory or receipt directory; no input sent'
+      verify_root_receipts "$pid"
     fi
   else
     if [[ -f "$role/awaiting-relaunch" ]] || { [[ ! -d "$role/launched" ]] &&
@@ -244,12 +259,8 @@ start_rex() {
   launcher+=("$pi" --model "$model")
   if [[ -n "$thinking" ]]; then launcher+=(--thinking "$thinking"); fi
   if [[ "$op" == relaunch ]]; then launcher+=(--continue); fi
-  if [[ "$op" != start ]]; then
-    launcher+=(--session-dir "$role/sessions")
-  else
-    # Root sessionDir is read before trust; ignore other project resources.
-    launcher+=(--no-approve)
-  fi
+  if [[ "$op" == start ]]; then launcher+=(--no-approve); fi
+  launcher+=(--session-dir "$role/sessions")
   if [[ "$op" == relaunch ]]; then relaunch_rex; fi
   local command=(--env "HERDR_TASKS_REX_ENDPOINT=$endpoint" -- "${launcher[@]}")
   if [[ "$op" == start ]]; then

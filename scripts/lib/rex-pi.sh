@@ -6,8 +6,7 @@ cwd="$2"
 shift 2
 run="${role%/agents/*}"
 [[ "$(<"${run%/*}/active")" == "$run" && "$(pwd -P)" == "$cwd" ]]
-# The root relies on project sessionDir; an inherited environment override wins
-# over that setting. Workers pass an explicit --session-dir either way.
+# Keep inherited session settings out of launches with an explicit --session-dir.
 unset PI_CODING_AGENT_SESSION_DIR
 mkdir "$role/launched"
 # After the final ')' field 3 starts; field 22 is starttime in clock ticks.
