@@ -47,7 +47,7 @@ B="<herdr-tasks スキルへの絶対パス>/scripts/backend.sh"  # 実行時は
 
 - `"$B" start "$TASK_DIR" "$COORD_NAME"`。Rex の session / 先頭 window / block の作成と pi 起動は `rex new` の一操作で行う。root は task cwd（supervisor ならその専用ディレクトリ）、他の役は `spawn` で task session 内の新しい window に立てる。返る ID は `TASK.md` の実行環境にバックエンド名と併記できるが、**自動操作は稼働枠に保存した ID を使う**。起動結果が不明なら再度 `start` しない。
 
-Rex の root（coordinator / supervisor）では `start` が専用 cwd の `.pi/settings.json` に `sessionDir` として稼働枠内の会話ディレクトリの絶対パスを設定する。既存のほかのキーは残し、同じタスクの退役済み root を指す場合を除いて別の `sessionDir` は上書きしない。`start` は、最初の `prompt` が project trust の確認で止まらないよう pi に `--no-approve` を渡す。pi は trust の判定前に `sessionDir` を読むため、会話の保存先は有効なまま、その起動に限りほかの保護対象の project 設定・資源を読み込まない。利用者の trust 設定は変更しない。worker / 補助席にはこのフラグを付けず、cwd に設定を書かずに起動引数で保存先を指定する。
+Rex の root（coordinator / supervisor）では `start` が専用 cwd の `.pi/settings.json` に `sessionDir` として稼働枠内の会話ディレクトリの絶対パスを設定する。既存のほかのキーは残し、同じタスクの退役済み root を指す場合を除いて別の `sessionDir` は上書きしない。この設定は手動の `pi --continue` のために残し、`start` 自身は `--session-dir` でも同じ保存先を指定する。`start` は、最初の `prompt` が project trust の確認で止まらないよう pi に `--no-approve` を渡す。pi は trust の判定前に `sessionDir` を読むため、会話の保存先は有効なまま、その起動に限りほかの保護対象の project 設定・資源を読み込まない。利用者の trust 設定は変更しない。worker / 補助席にはこのフラグを付けず、cwd に設定を書かずに起動引数で保存先を指定する。
 
 Rex の `spawn` は `work-*` とタスクの `worktrees/` 配下の組を使う。例外は [poteto-mode の補助席](../harness/poteto-mode.md#rex)だけで、`panel-<slug>-<seat>` と `notes/poteto/<名前>` の組を使い、`--agent pi` と `--model` を必ず明示する。どちらも root block から `close-worker TASK_DIR NAME` で記録済みの worker / 補助席の block を閉じる。名前の予約は消えない。`--thinking` は pi 起動時だけの指定（off / minimal / low / medium / high / xhigh / max）。役割全体の設定にはせず、`spawn` ごとに再起動用の記録を残す。初回に省略した場合は pi に任せる。
 
@@ -86,7 +86,10 @@ worker / 補助席の block には手入力・別の agent 起動・他の sessi
 
 1. 運用者は復元された root block のタスクディレクトリ（supervisor は専用ディレクトリ）で `pi`、`pi --continue`、`claude`、`codex`、`agy` のいずれかを起動し、「Rex が再起動した」と伝える。既に agent がいれば二重に起動しない。`AGENTS.md`（Claude は `CLAUDE.md` 経由）から手順書へ入る。agy の workspace rule にも `AGENTS.md` が含まれる（agy 1.5.32 の `agy changelog`「workspace rule files」、2026-12-22 確認）。接続先が環境に無ければ前提のとおり明示する。
    - 手動起動の pi は `.pi/` に対して project trust の確認を出すことがある。`Trust` / `Do not trust` どちらでも `sessionDir` の会話は見つかる。確認を出さずに起動するには `pi --no-approve`（続けるなら `--continue` も付ける）。
-2. root はこの block の前景の agent。シェルなら `state` は `stopped`、pi 以外の agent なら `foreign`。pi は前景 PID の状態を使い、`program_resume_records` でその PID の pi が報告した `--session-dir` が役の `sessions/` と一致する場合だけ `prompt` する。報告が無い、または一意に確認できない場合は送らない。保存先を起動引数や環境で上書きしない。別の agent には運用者が直接伝える。
+2. root はこの block の前景の agent。シェルなら `state` は `stopped`、pi 以外の agent なら `foreign`。別の agent には運用者が直接伝える。pi への `prompt` は前景 PID の状態と専用 cwd に加え、次のいずれかで受領先を確かめる。
+   - `program_resume_records` に前景 PID の pi の報告が 1 件あり、`--session-dir` が役の `sessions/` と一致する。不一致や曖昧な報告なら送らない。
+   - 再開記録が空の場合に限り、前景 PID が `start` の記録した `launched/pid` と一致し、ホストの `/proc` で Rex サーバーの実在と `launched/starttime` の一致を確認する。新しい会話では pi が最初のメッセージを保存するまで再開記録がないため、起動時に指定した保存先を使う。
+   - 手動起動の pi で報告がまだ無ければ、自動送信はできない。保存先を起動引数や環境で上書きせず、最初のメッセージを手で入力する。
 3. coordinator は会話だけを失った場合も `STATE.md` と `inspect` / `state`、Git・PR を照合する。worker / 補助席は起動 PID が消えたか起動時刻が違えば `stopped`（時刻のない旧記録は PID ファイルの更新後に起動したプロセスを別物とみなす）。Rex が記録した PID を生きた前景として報告していれば、矛盾を停止とみなさず調査する。旧復旧手順で再起動待ちの役も `stopped` とする。未完で `stopped` の役だけを root block から戻す。
 
    ```bash

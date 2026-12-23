@@ -95,12 +95,14 @@ case "$1 $2" in
   'block call')
     [[ "$3 $4 $5" == "-s $SESSION -b" && ( "$6" == "$WORKER" || "$6" == "$ROOT" || "$6" == "${REPLACEMENT:-}" ) ]] || exit 94
     if [[ "$6" == "$ROOT" ]]; then
+      pid=${ROOT_PID:-42}
       if [[ "$7" == process ]]; then
-        jq -cn --arg cwd "$FIXTURE/recovery" --arg app "${APP:-pi}" '{child:{pid:40},foreground:{pid:42,cwd:$cwd,argv0:$app},last_exit:null}'
+        jq -cn --argjson pid "$pid" --arg cwd "$FIXTURE/recovery" --arg app "${APP:-pi}" '{child:{pid:40},foreground:{pid:$pid,cwd:$cwd,argv0:$app},last_exit:null}'
       elif [[ "$7" == program_resume_records ]]; then
+        if [[ -e "$FIXTURE/no-resume" ]]; then echo '{"records":[]}'; exit; fi
         jq -cn --arg dir "${RECEIPTS:-/elsewhere}" '{records:[{program:"pi",owner:{pid:42},command:["pi","--session-dir",$dir,"--session","id"]}]}'
       else
-        echo '{"records":[{"app":"pi","state":"idle","owner":{"pid":42}}]}'
+        jq -cn --argjson pid "$pid" '{records:[{app:"pi",state:"idle",owner:{pid:$pid}}]}'
       fi
       exit
     fi
@@ -152,7 +154,6 @@ printf '%s\n' '{"theme":"dark"}' >"$d/task/.pi/settings.json"
 bash "$backend" start "$d/task" coord-test
 root_dir=$(jq -er 'select(.theme == "dark") | .sessionDir' "$d/task/.pi/settings.json")
 [[ -d "$root_dir" && "$root_dir" == "$d/task/"*/agents/coord-test/sessions ]]
-if grep -Fq -- --session-dir "$d/new"; then exit 1; fi
 # Project trust must not block the first prompt to a newly launched root.
 grep -Fwq -- --no-approve "$d/new"
 [[ "$(grep -c '^' "$d/new")" == 1 ]]
@@ -369,6 +370,28 @@ mkdir "$t"
 # A server upgrade must not prevent a fresh claim either.
 VERSION=1.1.0 REV=32 bash "$backend" claim "$t"
 bash "$backend" start "$t" coord-test
+receipts=$(jq -r .sessionDir "$t/.pi/settings.json")
+launch=${receipts%/*}/launched
+mkdir "$launch"
+echo "$TEST_PID" >"$launch/pid"
+awk '{print $22}' /proc/$$/stat >"$launch/starttime"
+touch "$d/no-resume"
+# Fresh pi has no resume command until it receives this first prompt.
+ROOT_PID=$TEST_PID REX_BLOCK="$CONSOLE" DEST="$ROOT" RECEIPTS="$receipts" \
+  bash "$backend" prompt "$t" coord-test 'first root prompt'
+grep -Fq -- "--session-dir $receipts" "$d/new"
+writes=$(wc -l <"$d/writes")
+# A manual pi without a report cannot inherit the original launch's destination.
+ROOT_PID=$SERVER_PID REX_BLOCK="$CONSOLE" DEST="$ROOT" RECEIPTS="$receipts" \
+  reject bash "$backend" prompt "$t" coord-test 'manual pi without a report'
+grep -Fq 'has not reported' "$d/rejected"
+# A reused PID is not the launched root.
+echo 999999999999999 >"$launch/starttime"
+ROOT_PID=$TEST_PID REX_BLOCK="$CONSOLE" DEST="$ROOT" RECEIPTS="$receipts" \
+  reject bash "$backend" prompt "$t" coord-test 'reused pid'
+grep -Fq 'no input sent' "$d/rejected"
+[[ $(wc -l <"$d/writes") == "$writes" ]]
+rm "$d/no-resume"
 mkdir -p "$t/worktrees/test"
 # A restored root needs no recorded launch PID; a stale pi status cannot authorize input to another agent.
 touch "$d/restarted"
@@ -381,7 +404,6 @@ export SHELL_PID=$!
 REX_BLOCK="$CONSOLE" reject bash "$backend" prompt "$t" coord-test 'wrong destination'
 grep -Fq 'cannot verify root pi receipt directory' "$d/rejected"
 # Older roots use an explicit --session-dir without project settings.
-receipts=$(jq -r .sessionDir "$t/.pi/settings.json")
 rm "$t/.pi/settings.json"
 REX_BLOCK="$CONSOLE" DEST="$ROOT" RECEIPTS="$receipts" \
   bash "$backend" prompt "$t" coord-test 'manual pi receives a message'
