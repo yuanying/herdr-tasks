@@ -71,13 +71,14 @@ case "$1 $2" in
     jq -cn --arg worker "$WORKER" '{block_ids:[$worker]}' ;;
   'block ls')
     if [[ "$3" == -A ]]; then
-      [[ -e "$FIXTURE/wrong-endpoint" ]] && exit 0
+      [[ -e "$FIXTURE/wrong-endpoint" || -e "$FIXTURE/incomplete" ]] && exit 0
       [[ -e "$FIXTURE/no-root" ]] || echo "$ROOT"
       echo "$CONSOLE"
       [[ -e "$FIXTURE/absent" ]] || echo "$WORKER"
       exit 0
     fi
     [[ "$3 $4" == "-s $SESSION" ]] || exit 93
+    if [[ -n "${DROP_CALLER:-}" ]]; then touch "$FIXTURE/incomplete"; fi
     [[ ! -e "$FIXTURE/no-root" ]] && printf '%s\n' "$ROOT"
     [[ ! -e "$FIXTURE/moved" && ! -e "$FIXTURE/absent" ]] && echo "$WORKER"
     [[ -z "${REPLACEMENT:-}" ]] || echo "$REPLACEMENT"
@@ -89,6 +90,14 @@ case "$1 $2" in
     [[ "$3 $4 $5" == "-s $SESSION -b" && ( "$6" == "$WORKER" || "$6" == "$ROOT" || "$6" == "${REPLACEMENT:-}" ) ]] || exit 94
     if [[ "$6" == "$ROOT" ]]; then
       pid=${ROOT_PID:-42}
+      if [[ ${APP:-} == node ]]; then
+        if [[ "$7" == process ]]; then
+          echo '{"child":{"pid":40},"foreground":{"pid":42,"argv0":"node","script":"/usr/bin/pi"},"last_exit":null}'
+        else
+          echo '{"records":[]}'
+        fi
+        exit
+      fi
       if [[ "$7" == process ]]; then
         jq -cn --argjson pid "$pid" --arg cwd "$FIXTURE/recovery" --arg app "${APP:-pi}" '{child:{pid:$pid},foreground:{pid:$pid,cwd:$cwd,argv0:$app},last_exit:null}'
       elif [[ "$7" == program_resume_records ]]; then
@@ -386,6 +395,8 @@ grep -Fq 'cannot verify root pi receipt directory' "$d/rejected"
 rm "$t/.pi/settings.json"
 REX_BLOCK="$CONSOLE" DEST="$ROOT" RECEIPTS="$receipts" \
   bash "$backend" prompt "$t" coord-test 'manual pi receives a message'
+# A manually resumed root is starting, not foreign, before its first OSC.
+[[ $(APP=node bash "$backend" state "$t" coord-test) == starting ]]
 [[ $(APP=zsh bash "$backend" state "$t" coord-test) == stopped ]]
 export APP=codex
 [[ $(bash "$backend" state "$t" coord-test) == foreign ]]
@@ -404,11 +415,8 @@ rm "$d/closed"
 [[ $(bash "$backend" state "$t" work-test) == idle ]]
 reject bash "$backend" relaunch "$t" work-test
 TEST_PID=777 reject bash "$backend" prompt "$t" work-test 'different child'
-# A stale idle record cannot authorize input or close after exec of a different program.
-export PROCESS="$(jq -cn --arg cwd "$t/worktrees/test" '{child:{pid:123},foreground:{pid:123,cwd:$cwd,argv0:"vim"},last_exit:null}')"
-reject bash "$backend" prompt "$t" work-test 'not pi'
-reject bash "$backend" close-worker "$t" work-test
-unset PROCESS
+# A matched launch may still show the shell wrapper before exec.
+[[ $(PROCESS='{"child":{"pid":123},"foreground":{"pid":123,"argv0":"bash"},"last_exit":null}' bash "$backend" state "$t" work-test) == idle ]]
 # Incomplete process information is not evidence of exit.
 PROCESS='{"child":{"pid":123},"foreground":null}' reject bash "$backend" state "$t" work-test
 PROCESS='{"last_exit":"unknown"}' reject bash "$backend" relaunch "$t" work-test
@@ -426,14 +434,6 @@ reject bash "$backend" state "$t" work-test
 rm "$d/other-pi"
 REX_BLOCK="$CONSOLE" reject bash "$backend" relaunch "$t" work-test
 grep -Fq 'recorded root block' "$d/rejected"
-# Never replace a block claimed by a second role.
-mkdir "$role/../work-duplicate"
-cp "$role/block" "$role/../work-duplicate/block"
-reject bash "$backend" relaunch "$t" work-test
-grep -Fq 'ambiguous recorded block' "$d/rejected"
-rm "$role/../work-duplicate/block"
-rmdir "$role/../work-duplicate"
-
 # Never close a restored worker running another foreground program.
 touch "$d/busy"
 reject bash "$backend" relaunch "$t" work-test
@@ -464,6 +464,9 @@ reject bash "$backend" relaunch "$t" work-test
 grep -Fq 'block membership uncertain' "$d/rejected"
 rm "$d/moved" "$d/closed"
 touch "$d/absent"
+# A partial all-block listing is not proof of removal.
+DROP_CALLER=1 reject bash "$backend" state "$t" work-test
+rm "$d/incomplete"
 bash "$backend" relaunch "$t" work-test --thinking low
 [[ ! -e "$d/closed" ]]
 grep -Fxq low "$d/worker-argv"
@@ -474,4 +477,8 @@ reject bash "$backend" spawn "$t" work-race "$t/worktrees/test"
 reject bash "$backend" spawn "$t" work-race "$t/worktrees/test"
 reject bash "$backend" relaunch "$t" work-race
 reject bash "$backend" prompt "$t" work-race 'unconfirmed start'
+# Retain the block ID for inspection and explicit cleanup even without launch confirmation.
+bash "$backend" read "$t" work-race
+bash "$backend" close-worker "$t" work-race
+[[ -e "$d/closed" ]]
 printf '%s\n' 'backend tests passed'

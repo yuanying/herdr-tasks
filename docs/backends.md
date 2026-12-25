@@ -43,7 +43,7 @@ B="<herdr-tasks スキルへの絶対パス>/scripts/backend.sh"  # 実行時は
 
 タスクディレクトリを作ったら、**`TASK.md` 等の記録や session を作る前に** `"$B" claim "$TASK_DIR"` で排他的な稼働枠を確保する。supervisor は `herdr-supervisor` の専用ディレクトリを `TASK_DIR` の代わりに用いる。既存の記録があり枠が無い場合は、自動では新規と見なさない（下記「停止と再開」）。
 
-管理情報は `.herdr-tasks-runtime/` にあり、作成を要求する**前に**役名を予約し、成功応答の ID を保存する。ここには通信先・実行ホスト・稼働枠取得時の Rex server instance（調査用）・役ごとの起動時の instance と子 PID（`launch`）・端末 ID・pi の隔離 session ディレクトリを保管する。タスクの進捗表とは別の一時実体の記録で、古い世代も調査用にそのまま残る。pi の会話を含むので共有・コミットしない。
+管理情報は `.herdr-tasks-runtime/` にあり、作成を要求する**前に**役名を予約し、成功応答の ID を保存する。ここには通信先・実行ホスト・役ごとの起動時の Rex server instance と子 PID（`launch`）・端末 ID・pi の隔離 session ディレクトリを保管する。タスクの進捗表とは別の一時実体の記録で、古い世代も調査用にそのまま残る。pi の会話を含むので共有・コミットしない。
 
 - `"$B" start "$TASK_DIR" "$COORD_NAME"`。Rex の session / 先頭 window / block の作成と pi 起動は `rex new` の一操作で行う。root は task cwd（supervisor ならその専用ディレクトリ）、他の役は `spawn` で task session 内の新しい window に立てる。返る ID は `TASK.md` の実行環境にバックエンド名と併記できるが、**自動操作は稼働枠に保存した ID を使う**。起動結果が不明なら再度 `start` しない。
 
@@ -65,7 +65,7 @@ Rex の起動・委譲の例（task の文書と worktree の作り方は従来�
 "$B" read "$TASK_DIR" "$WORKER_NAME"
 ```
 
-worker / 補助席の block には手入力・別の agent 起動・他の session への移動を行わない。`spawn` / `relaunch` / `close-worker` / `answer` は記録した root block からだけ実行する。状態確認と `prompt` は同じサーバーの別の block からも行える。管理下の pi が入力できる状態であることを、block の所属・前景 PID・cwd・pi の OSC ステータスで確認する。`blocked` に通常のプロンプトは送らない。worker の許可や確認のダイアログには、coordinator が `"$B" answer "$TASK_DIR" "$WORKER_NAME" "<タイトルの 1 行目>" "<選択肢>"` で答える（[coordinator.md「worker のダイアログに答える」](../coordinator.md#worker-のダイアログに答える)）。coordinator や supervisor 自身のダイアログと trust は、運用者が対象と理由を目視確認して処理する。
+worker / 補助席の block には手入力・別の agent 起動・他の session への移動を行わない。`spawn` / `relaunch` / `close-worker` / `answer` は記録した root block からだけ実行する。状態確認と `prompt` は同じサーバーの別の block からも行える。管理下の pi が入力できる状態であることを、block の所属・起動記録・前景 PID・pi の OSC ステータスで確認する。`blocked` に通常のプロンプトは送らない。worker の許可や確認のダイアログには、coordinator が `"$B" answer "$TASK_DIR" "$WORKER_NAME" "<タイトルの 1 行目>" "<選択肢>"` で答える（[coordinator.md「worker のダイアログに答える」](../coordinator.md#worker-のダイアログに答える)）。coordinator や supervisor 自身のダイアログと trust は、運用者が対象と理由を目視確認して処理する。
 
 着弾は Rex の書き込み成功や `working` だけではなく、pi の JSONL に該当する user メッセージが記録されたことで確かめる。着弾不明なら管理情報に保留が残り、次の送信も止める。後から JSONL へ記録された場合に限り `"$B" ack "$TASK_DIR" "$WORKER_NAME"` で保留を解ける。**同じ指示の再送を意味しない。** 記録が見つからなければ画面、agent と生成物を調べる。止めて復旧する場合も重複して同じ仕事を振らず、永続記録と Git を突き合わせて未完のものだけを指示する。
 
@@ -89,11 +89,16 @@ worker / 補助席の block には手入力・別の agent 起動・他の sessi
 2. root はこの block の前景の agent。シェルなら `state` は `stopped`、pi 以外の agent なら `foreign`。別の agent には運用者が直接伝える。pi への `prompt` は前景 PID の状態と専用 cwd に加え、次のいずれかで受領先を確かめる。
    - `program_resume_records` に前景 PID の pi の報告が 1 件あり、`--session-dir` が役の `sessions/` と一致する。不一致や曖昧な報告なら送らない。
    - 再開記録が空なら、役の起動時と同じ instance で、子 PID と前景 PID がともに起動 PID と一致する場合に限り、起動時に指定した保存先を使う。手動で開いた新しい会話には運用者が最初のメッセージを入力する。
-3. coordinator は会話だけを失った場合も `STATE.md` と `inspect` / `state`、Git・PR を照合する。worker / 補助席の本人確認には、起動時の instance と子 PID、前景 PID、cwd を使う。旧記録（`launched/pid`）はその役の再起動まで instance 比較を省く。起動記録が不完全なら調査する。未完で `stopped` の役だけを root block から戻す。
+3. coordinator は会話だけを失った場合も `STATE.md` と `inspect` / `state`、Git・PR を照合する。worker / 補助席の本人確認には、起動時の instance と子 PID、前景 PID を使う。起動直後のラッパーも同じ instance・PID なら pi の状態通知を待つ。旧記録（`launched/pid`）はその役の再起動まで instance 比較を省く。作成応答で block ID を得た後に起動確認が失敗した場合、`prompt` と `relaunch` はできない。`read` で調べ、明示的に片付けるなら root から `close-worker` を使う。未完で `stopped` の役だけを root block から戻す。
+
+   ```bash
+   "$B" relaunch "$TASK_DIR" "$WORKER_NAME"
+   "$B" prompt "$TASK_DIR" "$WORKER_NAME" "Rex の再起動から戻った。指示ファイルと Git の状態を確かめて続けよ"
+   ```
 
    `relaunch TASK_DIR NAME [--role ROLE] [--agent pi] [--model MODEL] [--thinking LEVEL]`。cwd は記録から、worker / 補助席の役割と明示した agent・モデル・thinking は `spawn` 時の記録から復元する。今回の明示引数があれば項目ごとに優先する。未指定のモデル等は通常の設定から解決する。記録の無い旧 worker の既定は `implement` なので、異なる役割や明示引数は再指定する。旧補助席には `--agent pi --model MODEL` を明示する。root 自身には `relaunch` を使わない。
 
-worker / 補助席の `stopped` は、block が全体の一覧から消えた、`process` の `last_exit` が終了を示し前景がない、または Rex の再起動後に子と前景が同じシェルになった場合。通信不能、別の前景、応答の欠落は停止とみなさない。Rex の外に切り離されて残ったプロセスは検出できない。異常終了や detach で残存が疑われるときは再起動せず運用者に調査を頼む。旧 block が残れば停止を再確認して閉じ、なければ閉鎖を省く。どちらも同じ session の新 block で、同じ保存先から `--continue` する。旧起動と未確認の指示は役の `previous.*` に退避する。別の前景、検査不能、起動や着弾が不明な場合は止まり、実物と成果を確認する。自動再試行や旧指示の再送はしない。
+worker / 補助席の `stopped` は、block が全体の一覧から消えた、`process` の `last_exit` に数値の `code` があり前景がない、または Rex の再起動後に子と前景が同じシェルになった場合。通信不能、別の前景、応答の欠落は停止とみなさない。Rex の外に切り離されて残ったプロセスは検出できない。異常終了や detach で残存が疑われるときは再起動せず運用者に調査を頼む。`relaunch` は停止を確認し、旧 block が残れば閉じ、なければ閉鎖を省く。どちらも同じ session の新 block で、同じ保存先から `--continue` する。旧起動と未確認の指示は役の `previous.*` に退避する。別の前景、検査不能、起動や着弾が不明な場合は止まり、実物と成果を確認する。自動再試行や旧指示の再送はしない。
 
 **Rex 自身の自動再開は前提にしない。** 運用者が再開ルールを試す場合の候補は `~/.config/rex/init.lua` の次の 1 行（スキルからは変更しない）。`rex config check` で pi の `--session-dir kept` を確認し、対象サーバーを照合してから `rex config reload` で反映する。ただし 1.0.1 の隔離実験では設定が受理されても `no_rule` で pi は再開されなかった。手動復旧にこの設定は不要。別の版や設定で pi が起動していたら二重に起動しない。
 
@@ -105,7 +110,7 @@ rex.set("resume.trust.pi.flags.--session-dir", "keep")
 
 ホストまたは endpoint が変わった、session または root block が無い、ID が曖昧な場合に限る。
 
-1. `"$B" inspect "$TASK_DIR"` で記録した backend、host、Rex endpoint/instance、session、予約した役を確認する。この読み取りはオフラインでも可能。枠のない既存タスクなら `TASK.md` / `STATE.md` と旧ホストの実物を照合する。ID・cwd・role が曖昧なら進めない。`"$B" check "$TASK_DIR"` は現在の環境が稼働枠に合うかの確認で、停止証明ではない。
+1. `"$B" inspect "$TASK_DIR"` で記録した host、Rex endpoint、session、予約した役を確認する。この読み取りはオフラインでも可能。枠のない既存タスクなら `TASK.md` / `STATE.md` と旧ホストの実物を照合する。ID・cwd・role が曖昧なら進めない。`"$B" check "$TASK_DIR"` は現在の環境が稼働枠に合うかの確認で、停止証明ではない。
 2. **旧環境で停止を確認する**。同じ endpoint の **別の Rex terminal** から `"$B" stop "$TASK_DIR"` で照合した session を止める。その後、旧サーバーの正常な一覧で対象が残っていないこと、旧ホストで実際に coordinator/worker と付随プロセス（移された端末、detach した処理、バックグラウンドジョブを含む）が終了し、再開設定で復活しないことを運用者が確認する。実体不明、単なる一覧/接続失敗、クライアントの終了は停止ではない。サーバー自体が終了した場合は、旧ホストのプロセスを確認して判断する。停止確認に使った対象と根拠を `PROGRESS.md`（supervisor なら `LOG.md`）に残す。
 3. **運用者だけが**、停止を確認した後に `"$B" retire "$TASK_DIR" --verified-stopped` を実行する。これは停止コマンドではなく確認済みの宣言で、通信の失敗で自動実行されることはない。残った `lock` は再実行の許可ではない。操作中のプロセスが無く、旧操作の結果を確認するまで削除しない。起動したか不明な予約も、名前だけで拾い直さず旧環境で確認する。
 4. 同じタスクの退役済み Rex root の `sessionDir` は、新しい枠の `start` が切り替える。キーを手で外す必要はない。別用途や退役の確認ができない設定なら上書きせず止まる。新しい端末で `"$B" detect` → `"$B" claim "$TASK_DIR" --verified-stopped`。現存する元の worktree と Git/PR を調べ、新しい session と coordinator を起動する。`TASK.md` と `STATE.md` の実行環境を新応答の ID に更新し、旧 ID では操作しない。worker の block だけが消えた場合は上の `relaunch` を使う。

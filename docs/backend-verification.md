@@ -10,12 +10,20 @@
 
 ## 役ごとの起動記録と再起動後の受領（2026-12-25）
 
-Linux、Rex 1.0.1 / API revision 31。専用 HOME、Unix ソケット、state-dir、空の設定、復元ありの専用サーバーを使った。認証を引き継がず、接続先を localhost の閉じたポートにしたダミー provider を使用した。既定サーバーは操作していない。検証スクリプトから、隔離 console、次に記録した root の完全 ID を `REX_BLOCK` に指定して操作した。root の会話の手動再開は今回試していない。
+Linux、Rex 1.0.1 / API revision 31。専用 HOME、Unix ソケット、state-dir、空の設定、復元ありの専用サーバーを使った。認証を引き継がず、接続先を localhost の閉じたポートにしたダミー provider を使用した。既定サーバーは操作していない。検証スクリプトから、隔離 console、次に記録した root の完全 ID を `REX_BLOCK` に指定して操作した。初回の検証では root の会話の手動再開は試していない。
 
 1. `claim` → `start` → `spawn`。worker の起動直後は子と前景が PID 778321、`argv0: node`、`script: /usr/local/bin/pi`。空の作業ディレクトリで trust の質問に **Do not trust** を選んだ。起動記録を一時的に旧形式の `launched/pid` のみにして `state` が `idle`。記録を戻し、`prompt` が `pi receipt confirmed`。
 2. 専用サーバーの PID に SIGTERM を送り、終了を待って同じ設定で再起動。instance が変わり、同じ worker block の子と前景はともに zsh（PID 779480）、`last_exit: null`。`state` は `stopped`。
 3. `relaunch` で新しい block に pi（PID 779931）が起動し、`prompt` が再び `pi receipt confirmed`。両指示の検索で該当した JSONL は 1 ファイル。確認したのは指示の受領でありモデルの応答ではない。
 4. 別の worker（`--shell=none`、PID 780936）で `/quit`。2 秒後に block は一覧から消え、`process` は block not found、`state` は `stopped`。終了後に block が残る場合の `last_exit` の形は実機未確認（モックのみ）。macOS と別ホストでの起動も未検証。
+
+### root の手動再開を含む再検証（同日）
+
+同じ隔離手順に、別の console から root に送る操作を加えた。空の HOME では復元後の zsh の初回設定が入力の先頭を消費したため、専用 HOME に空の `.zshrc` を置いて最初からやり直した。
+
+- 起動した root と worker（PID 918869）でそれぞれ `pi receipt confirmed`。一時的に旧形式にした worker は `idle`。専用サーバーを再起動すると worker は zsh（PID 919595）になり `stopped`。
+- 復元された root block の cwd と zsh を確認し、`pi --no-approve --continue --model fixture/mock` を入力。子は zsh（PID 919594）のまま、前景は pi（PID 919820）。再開報告の所有者と前景 PID が一致し、保存先は root の `sessions/`。別の console の ID から root への `prompt` が成功した。
+- worker も `relaunch`（PID 920451）後に `prompt` が成功。root と worker のそれぞれで、再起動前の指示が入った JSONL に再起動後の指示もあることを確認した。別の worker（PID 921103）の `/quit` 後は再び block が消えて `stopped`。
 
 ## Rex 再起動時の復元（2026-12-22）
 

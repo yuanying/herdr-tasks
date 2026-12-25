@@ -51,7 +51,7 @@ PR 担当 worker には `spawn` の kickoff 1 行目に続けて、`coordinator.
 | 操作 | Rex での扱い |
 | --- | --- |
 | **spawn** | PR 担当は `spawn TASK_DIR work-<slug> WORKTREE_PATH`、補助席は `spawn TASK_DIR panel-<slug>-<seat> SEAT_DIR`。どちらも下記のモデル引数を付ける。同じ task session 内に作られた block ID を控える。起動結果不明なら別名でも再試行せず、`inspect TASK_DIR` と実体を照合する。kickoff は 1 行目を `Read <poteto-mode>/worker.md before anything else.`（絶対パス）とし、続けて役割、ゴール、指示・対象・結果ファイルの絶対パスを **send** で送る。 |
-| **send** | 変更は先に指示ファイルか brief に残し、`prompt TASK_DIR NAME MESSAGE`。所属・起動記録・前景 PID・cwd・OSC が照合でき、`idle` / `done` の場合だけ送る。着弾は pi の JSONL 受領証で判定。不明なら保留し、再送しない。遅れて受領証が届いた場合のみ `ack TASK_DIR NAME` で保留を解く。 |
+| **send** | 変更は先に指示ファイルか brief に残し、`prompt TASK_DIR NAME MESSAGE`。所属・起動記録・前景 PID・OSC が照合でき、`idle` / `done` の場合だけ送る。着弾は pi の JSONL 受領証で判定。不明なら保留し、再送しない。遅れて受領証が届いた場合のみ `ack TASK_DIR NAME` で保留を解く。 |
 | **wait** | 各席の着弾確認後に `wait TASK_DIR NAME` をバックグラウンドで実行。`state` / `read` にも同じ引数を渡せる。`blocked` には送らず、画面と許可範囲を確認して coordinator が `answer TASK_DIR NAME TITLE CHOICE` で対応する。`error` や停止を成功とせず、画面と成果物を確認する。 |
 | **close** | 回収後に `close-worker TASK_DIR NAME`。呼び出し元は閉じない。同じ稼働枠では閉じても予約名を再利用しない。停止確認後に、隔離した worktree を片付ける。 |
 | **isolate** | coordinator が `~/bin/herdr-task-worktree --repo REPO --path TASK_DIR/worktrees/BRANCH --branch BRANCH --base SHA` で隔離する。書き込む補助席も起動 cwd は変えず、専用 worktree の絶対パスを brief に記す。 |
