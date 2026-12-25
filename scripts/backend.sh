@@ -29,6 +29,7 @@ task="$(cd -P -- "$2" && pwd)" || fail 'task directory does not exist'
 shift 2
 state_dir="$task/.herdr-tasks-runtime"
 active="$state_dir/active"
+host=''
 
 # mkdir is exclusive. A crash leaving the lock behind is NOT proof that retry is safe.
 lock() {
@@ -46,7 +47,7 @@ load_run() {
 }
 
 rex() {
-  # Use only the same-host server used by the terminal, never a default or autostart.
+  # Always explicit: the caller socket or the selected worker host.
   command rex --autostart=false -S "$endpoint" "$@"
 }
 
@@ -125,23 +126,56 @@ reserve() {
   printf '%s\n' "$cwd" >"$role/cwd"
 }
 
+select_worker_host() {
+  [[ "$host" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && "${role##*/}" == work-* ]] || fail 'invalid worker host or role'
+  endpoint="ssh://$host"
+  remote_task="${cwd%/worktrees/*}"
+  remote_name="${task##*/}-from-$(<"$run/host")"
+  [[ "$cwd" == /* && "$cwd" == "$remote_task/worktrees/"?* &&
+     "$remote_task" == */.local/state/herdr-tasks/"$remote_name" ]] || fail 'invalid remote worker cwd'
+  logs="$remote_task/sessions/${run##*/}/${role##*/}"
+}
+
 load_block() {
-  load_session
   role_path "$1"
+  logs="$role/sessions"
+  if [[ -f "$role/host" ]]; then
+    host="$(<"$role/host")" cwd="$(<"$role/cwd")"
+    select_worker_host
+    [[ -s "$role/session" ]] || fail 'worker session unknown; do not retry'
+    session="$(<"$role/session")"
+    valid_id session "$session" || fail 'invalid worker session ID'
+  else
+    load_session
+  fi
   [[ -s "$role/block" ]] || fail 'agent block unknown; do not guess a block ID'
   block="$(<"$role/block")"
   valid_id block "$block" || fail 'invalid Rex block ID'
+}
+
+session_blocks() {
+  local listing id
+  listing="$(rex block ls "$@" -q --short=false)" || fail 'Rex block membership unknown; not evidence of stop'
+  if [[ -n "$listing" ]]; then
+    while IFS= read -r id; do valid_id block "$id" || fail 'invalid block listing'; done <<<"$listing"
+  fi
+  printf '%s' "$listing"
 }
 
 # A missing worker is recoverable only if it has not moved to another session.
 block_present() {
   local blocks
   [[ -f "$active" && $(<"$active") == "$run" ]] || fail 'runtime changed'
-  blocks="$(rex block ls -s "$session" -q --short=false)" || fail 'Rex block membership unknown'
+  blocks="$(session_blocks -s "$session")" || exit 1
   case $(grep -Fxc -- "$block" <<<"$blocks") in
     1) return 0 ;;
-    0) blocks="$(rex block ls -A -q --short=false)" || fail 'cannot verify missing block'
-       grep -Fxq -- "$REX_BLOCK" <<<"$blocks" && ! grep -Fxq -- "$block" <<<"$blocks" || fail 'block membership uncertain'
+    0) blocks="$(session_blocks -A)" || exit 1
+       if [[ -n "$host" ]]; then
+         [[ $(session_present) == true ]] || fail 'remote session unknown; not evidence of stop'
+       else
+         grep -Fxq -- "$REX_BLOCK" <<<"$blocks" || fail 'block membership uncertain'
+       fi
+       ! grep -Fxq -- "$block" <<<"$blocks" || fail 'block membership uncertain'
        return 1 ;;
     *) fail 'ambiguous block ID' ;;
   esac
@@ -177,7 +211,7 @@ verify_root_receipts() {
 # A restored root can be operated manually. A worker cannot be adopted.
 status() {
   local server recorded launched pid child app process result original=no
-  server="$(instance)" || fail 'Rex instance unknown'
+  server="$(instance)" || fail 'Rex instance unknown; not evidence of stop'
   if [[ -f "$role/launch" ]]; then
     read -r recorded launched <"$role/launch" || fail 'incomplete launch record'
   else
@@ -252,22 +286,73 @@ configure_root() {
   mv -- "$tmp" "$settings"
 }
 
-# Everything that runs on the worker's side is in this command line.
+# OpenSSH joins arguments into a shell command. Quote each for the login shell.
+remote() {
+  local line
+  line="$(jq -nr --args '$ARGS.positional | @sh' -- "$@")" || return 1
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "$line"
+}
+
+sync_worker() (
+  [[ -n "$host" ]] || exit 0
+  local tmp entry name="${role##*/}" src
+  for src in "$task/TASK.md" "$task/notes/workers/$name.md"; do
+    [[ -f "$src" && ! -L "$src" && "$(cd -P -- "${src%/*}" && pwd)" == "${src%/*}" ]] ||
+      fail 'expected regular task and worker instructions'
+  done
+  tmp="$(mktemp -d)"
+  trap 'rm -rf -- "$tmp"' EXIT
+  mkdir -p "$tmp/skill/harness" "$tmp/notes/workers"
+  cp "$task/TASK.md" "$tmp/"
+  cp "$task/notes/workers/$name.md" "$tmp/notes/workers/"
+  cp "$here/../worker.md" "$tmp/skill/"
+  cp "$here/../harness/poteto-mode.md" "$tmp/skill/harness/"
+  entry="$(<"$here/../templates/task-agents.md")"
+  entry="${entry//@@TASK_DIR@@/"$remote_task"}"
+  entry="${entry//@@SKILL_DIR@@/"$remote_task/skill"}"
+  printf '%s\n\n別ホストの worker: %s は %s に読み替える。STATE.md の代わりに notes/workers/ の指示と cwd を照合する。\n' \
+    "$entry" "$task" "$remote_task" >"$tmp/AGENTS.md"
+  printf '@AGENTS.md\n' >"$tmp/CLAUDE.md"
+  tar -C "$tmp" -cf - TASK.md AGENTS.md CLAUDE.md notes/workers/"$name.md" skill |
+    remote /bin/bash -c "$(<"$here/lib/remote-worker.sh")" remote-worker "$remote_name" \
+      "$(<"$run/host"):$task" "$cwd" "$logs" "$name" "$op" "$remote_task"
+)
+
 pi_command() {
   local pi
-  pi="$(command -v pi)" && [[ "$pi" == /* ]] || fail 'pi not found on PATH'
-  server="$(instance)" || fail 'cannot identify Rex before launch'
-  command=(--env "HERDR_TASKS_REX_ENDPOINT=$endpoint" -- /usr/bin/env -u PI_CODING_AGENT_SESSION_DIR
-    "$pi" --model "$selected_model")
+  server="$(instance)" || fail 'cannot identify Rex before launch; not evidence of stop'
+  if [[ -n "$host" ]]; then
+    command=(--interactive)
+    pi=pi
+  else
+    pi="$(command -v pi)" && [[ "$pi" == /* ]] || fail 'pi not found on PATH'
+    command=(--shell=none --env "HERDR_TASKS_REX_ENDPOINT=$endpoint")
+    logs="$role/sessions"
+  fi
+  command+=(-- /usr/bin/env -u PI_CODING_AGENT_SESSION_DIR "$pi" --model "$selected_model")
   if [[ -n "$thinking" ]]; then command+=(--thinking "$thinking"); fi
-  command+=("$@" --session-dir "$role/sessions")
+  command+=("$@" --session-dir "$logs")
 }
 
 run_worker() {
   local created
-  created="$(rex run --json -s "$session" --label "$name" --cwd "$cwd" --shell=none --focus=false "${command[@]}")" ||
+  if [[ -n "$host" && "$op" == spawn ]]; then
+    new_session "$role/session"
+    return
+  fi
+  created="$(rex run --json -s "$session" --label "$name" --cwd "$cwd" --focus=false "${command[@]}")" ||
     fail 'worker creation unconfirmed; inspect the original session before recovery'
   block="$(jq -er '.block_ids | select(length == 1) | .[0]' <<<"$created")"
+  record_launch
+}
+
+new_session() {
+  local created
+  created="$(rex new --json "$name" --cwd "$cwd" "${command[@]}")" ||
+    fail 'session creation unconfirmed; inspect the original server before recovery'
+  session="$(jq -er '.session_id' <<<"$created")"
+  block="$(jq -er '.initial_windows[0].block_ids | select(length == 1) | .[0]' <<<"$created")"
+  printf '%s\n' "$session" >"$1"
   record_launch
 }
 
@@ -296,6 +381,7 @@ launch_options() {
   while (( $# )); do
     [[ $# -ge 2 && -n "$2" && "$seen" != *" $1 "* ]] || usage
     case "$1" in
+      --host) [[ "$op" == spawn && "$name" == work-* ]] || usage; host="$2" ;;
       --agent) agent="$2" ;;
       --model) model="$2" ;;
       --thinking) thinking="$2" ;;
@@ -313,6 +399,17 @@ launch_options() {
 }
 
 check_seat() {
+  if [[ -n "$host" ]]; then
+    if [[ "$op" == spawn ]]; then
+      select_worker_host
+      require_version
+    fi
+    return
+  fi
+  cwd="$(cd -P -- "$cwd" && pwd)" || fail 'invalid worker cwd'
+  if [[ "$op" == relaunch ]]; then
+    [[ "$cwd" == "$(<"$role/cwd")" && -d "$role/sessions" ]] || fail 'original cwd or conversation missing'
+  fi
   if [[ "$name" == work-* ]]; then
     [[ "$cwd" == "$task/worktrees/"* ]] || fail 'worker cwd must be in the task worktrees'
   elif panel_name "$name"; then
@@ -323,16 +420,23 @@ check_seat() {
   fi
 }
 
-receipt() {
+receipt_lines() {
   local f
-  for f in "$role"/sessions/*.jsonl; do
-    [[ -f "$f" ]] || continue
-    if jq -e --arg marker "$1" '
-      select(.type == "message" and .message.role == "user") | .message.content
-      | if type == "string" then . else .[] | select(.type == "text") | .text end
-      | select(endswith($marker))' "$f" >/dev/null 2>&1; then return 0; fi
-  done
-  return 1
+  if [[ -n "$host" ]]; then
+    remote /bin/bash -c 'cd "$1" && grep -hF -- "$2" ./*.jsonl' receipt "$logs" "$1"
+  else
+    for f in "$logs"/*.jsonl; do
+      [[ -f "$f" ]] || continue
+      jq -c --arg marker "$1" 'select(tostring | contains($marker))' "$f"
+    done
+  fi
+}
+
+receipt() {
+  receipt_lines "$1" | jq -e --arg marker "$1" '
+    select(.type == "message" and .message.role == "user") | .message.content
+    | if type == "string" then . else .[] | select(.type == "text") | .text end
+    | select(endswith($marker))' >/dev/null 2>&1
 }
 
 confirm_prompt() {
@@ -340,6 +444,30 @@ confirm_prompt() {
   marker="$(<"$role/pending")"
   [[ "$marker" == 'herdr-tasks delivery: '* ]] && receipt "$marker" || return 1
   rm -- "$role/pending"
+}
+
+remote_info() {
+  local id=unrecorded
+  [[ -f "$1/host" ]] || return 0
+  [[ ! -s "$1/session" ]] || id="$(<"$1/session")"
+  printf '  %s host=%s session=%s\n' "${1##*/}" "$(<"$1/host")" "$id"
+}
+
+close_worker() {
+  local blocks
+  if block_present; then
+    close_block
+  elif [[ -z "$host" ]]; then
+    fail 'block missing from the recorded session'
+  fi
+  [[ -n "$host" ]] || return 0
+  blocks="$(session_blocks -s "$session")"
+  if [[ -n "$blocks" ]]; then
+    echo "blocks remain; keeping $host $session" >&2
+    return
+  fi
+  rex kill "$session" || fail 'remote session removal unknown; inspect before recovery'
+  [[ $(session_present) == false ]] || fail 'remote session removal unconfirmed'
 }
 
 # Offline inspection must also work when the old backend is unreachable.
@@ -356,6 +484,7 @@ if [[ "$op" == inspect ]]; then
       id=unrecorded
       [[ ! -s "$agent/block" ]] || id="$(<"$agent/block")"
       printf '  %s cwd=%s block=%s\n' "${agent##*/}" "$(<"$agent/cwd")" "$id"
+      remote_info "$agent"
       [[ ! -f "$agent/pending" ]] || printf '    delivery pending: %s\n' "$(<"$agent/pending")"
     done
   )
@@ -415,23 +544,20 @@ case "$op" in
     configure_root
     reserve
     printf '%s\n' "$name" >"$run/root-request"
-    created="$(rex new --json "$name" --cwd "$cwd" --shell=none "${command[@]}")" ||
-      fail 'session creation unconfirmed; inspect the original server before recovery'
-    session="$(jq -er '.session_id' <<<"$created")"
-    block="$(jq -er '.initial_windows[0].block_ids | select(length == 1) | .[0]' <<<"$created")"
-    printf '%s\n' "$session" >"$run/session"
-    record_launch
+    new_session "$run/session"
     ;;
   spawn)
     lock; require_run
     [[ $# -ge 2 ]] || usage
-    name="$1"
-    cwd="$(cd -P -- "$2" && pwd)" || fail 'invalid worker cwd'
-    check_seat
-    launch_options "${@:3}"
+    name="$1" cwd="$2"
     role_path "$name"
+    launch_options "${@:3}"
+    check_seat
+    [[ ! -e "$role" ]] || fail 'agent already reserved; do not retry'
     pi_command
+    sync_worker
     reserve
+    if [[ -n "$host" ]]; then printf '%s\n' "$host" >"$role/host"; fi
     # The overrides, not the resolved defaults, so that relaunch follows later settings.
     printf '%s\n' "$launch_role" "$agent" "$model" "$thinking" >"$role/spawn-options"
     run_worker
@@ -442,7 +568,6 @@ case "$op" in
     load_block "$1"
     name="$1" cwd="$(<"$role/cwd")"
     check_seat
-    [[ $(cd -P -- "$cwd" && pwd) == "$cwd" && -d "$role/sessions" ]] || fail 'original cwd or conversation missing'
     if [[ -f "$role/spawn-options" ]]; then
       { IFS= read -r launch_role && IFS= read -r agent && IFS= read -r model && IFS= read -r thinking; } \
         <"$role/spawn-options" || fail 'incomplete spawn options'
@@ -450,6 +575,7 @@ case "$op" in
     launch_options "${@:2}"
     pi_command --continue
     [[ $(status) == stopped ]] || fail 'only stopped workers can be relaunched'
+    sync_worker
     if block_present; then close_block >/dev/null; fi
     # Consume the old block ID before requesting a new one. A lost reply must
     # leave the role unaddressable rather than invite a second launch.
@@ -471,8 +597,15 @@ case "$op" in
       state) status ;;
       read) verify_block; rex capture -s "$session" -b "$block" --trim --unwrap | tail -n 120 ;;
       wait)
+        failures=0
         while true; do
-          current="$(status)" || fail 'wait stopped: agent state unknown'
+          if ! current="$(status)"; then
+            (( failures += 1 ))
+            [[ -n "$host" && "$failures" -lt 4 ]] || fail 'wait stopped: agent state unknown; not evidence of stop'
+            sleep "$((failures * 2))"
+            continue
+          fi
+          failures=0
           case "$current" in idle|done|blocked|error|stopped|foreign) echo "$current"; break ;; esac
           sleep 1
         done ;;
@@ -492,6 +625,7 @@ case "$op" in
     [[ ! -e "$role/pending" ]] || fail 'prior delivery unconfirmed; inspect and use ack only with a pi receipt; do not resend'
     jq -en --arg text "$2" '$text | explode | all(. == 10 or . == 9 or (. >= 32 and (. < 127 or . > 159)))' >/dev/null ||
       fail 'prompt contains terminal control characters'
+    sync_worker
     marker="herdr-tasks delivery: $(uuidgen)"
     # One write: bracketed paste, then Return. Never split submission into two RPCs.
     payload="$(jq -cn --arg block "$block" --arg data $'\e[200~'"$2"$'\n\n'"$marker"$'\e[201~\r' '{block_id:$block,args:{data:$data}}')"
@@ -537,13 +671,14 @@ case "$op" in
   close-worker)
     [[ $# == 1 ]] || usage
     [[ "$1" == work-* ]] || panel_name "$1" || usage
-    lock; require_run; load_block "$1"; verify_block
+    lock; require_run; load_block "$1"
     [[ "$block" != "$REX_BLOCK" ]] || fail 'cannot close the calling block'
-    close_block
+    close_worker
     ;;
   stop)
     [[ $# == 0 ]] || usage
     lock; require_run
+    for role in "$run"/agents/*; do remote_info "$role"; done
     blocks="$(rex block ls -s "$session" -q --short=false)" || fail 'Rex block membership unknown'
     if grep -Fxq -- "$REX_BLOCK" <<<"$blocks"; then fail 'stop requires a console outside the target session'; fi
     rex kill "$session" || fail 'Rex stop outcome unknown; verify on the old host'
