@@ -53,7 +53,10 @@ case "$1 $2" in
     if [[ "$3" == -s ]]; then
       [[ "$4" == "$SESSION" ]] || exit 92
       jq -e --arg block "${DEST:-$WORKER}" '.block_id == $block' <<<"$6" >/dev/null
-      if [[ "$5" == block.close ]]; then touch "$FIXTURE/closed"; exit; fi
+      if [[ "$5" == block.close ]]; then
+        [[ -n "${KEEP_BLOCK:-}" ]] || touch "$FIXTURE/closed"
+        exit 0
+      fi
       [[ "$5" == com.superlogical.terminal.write ]] || exit 92
       jq -c '.args' <<<"$6" >>"$FIXTURE/writes"
       rm -f "$FIXTURE/dialog"
@@ -588,6 +591,10 @@ echo resumed >"$t/notes/workers/work-apple.md"
 bash "$backend" relaunch "$t" work-apple
 [[ $(<"$remote/notes/workers/work-apple.md") == resumed ]]
 [[ $(bash "$backend" wait "$t" work-apple) == idle ]]
+
+# A successful close reply is not proof of closure while the worker is still listed.
+KEEP_BLOCK=1 reject bash "$backend" close-worker "$t" work-apple
+[[ $(bash "$backend" inspect "$t") != *" closed"* ]]
 
 # Close only the worker, not a session that acquired another block.
 touch "$m/extra"

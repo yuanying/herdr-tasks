@@ -472,6 +472,7 @@ close_worker() {
   fi
   [[ -n "$host" ]] || return 0
   blocks="$(session_blocks -s "$session")"
+  ! grep -Fxq -- "$block" <<<"$blocks" || fail 'worker block still listed after close; not evidence of stop'
   if [[ -n "$blocks" ]]; then
     echo "blocks remain; keeping $host $session" >&2
     return
