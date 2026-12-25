@@ -27,25 +27,6 @@ configure_root() {
   mv -- "$tmp" "$settings"
 }
 
-# Every inspection, including the missing-block path, requires a visible Rex server.
-inspect_processes() {
-  local server
-  server="$(rex api call server.status | jq -er '.pid | numbers | select(. > 0 and floor == .)')" ||
-    fail 'cannot inspect host processes: unknown Rex PID'
-  /usr/bin/python3 -I "$here/lib/check-rex-processes.py" "$server" "$@" ||
-    fail 'old processes present or inspection failed'
-}
-
-launch_alive() {
-  local result
-  result="$(inspect_processes "$1")" || fail 'cannot inspect worker launch'
-  case "$result" in
-    alive) return 0 ;;
-    stopped) return 1 ;;
-    *) fail 'unknown worker launch state' ;;
-  esac
-}
-
 prepare_relaunch() {
   [[ "$1" == work-* ]] || panel_name "$1" || usage
   load_block "$1"
@@ -53,33 +34,21 @@ prepare_relaunch() {
   for recorded in "$run"/agents/*/block; do
     [[ "$recorded" == "$role/block" || $(<"$recorded") != "$block" ]] || fail 'ambiguous recorded block'
   done
-  [[ $(status) == stopped ]] || fail 'only stopped workers can be relaunched'
   cwd="$(<"$role/cwd")"
   [[ -d "$role/sessions" && $(cd -P -- "$cwd" && pwd) == "$cwd" ]] || fail 'original conversation directory or cwd missing'
 }
 
 relaunch_rex() {
-  local process shell foreground archive item launch
-  inspect_processes
-  for launch in "$role/launched" "$role"/before-*/launched; do
-    if [[ -f "$launch/pid" ]] && launch_alive "$launch"; then fail 'recorded worker PID still alive'; fi
-  done
+  local archive item
+  [[ $(status) == stopped ]] || fail 'only stopped workers can be relaunched'
   if block_present; then
-    process="$(block_call process)" || fail 'cannot inspect restored shell'
-    shell="$(jq -er 'select(has("last_exit") and .last_exit == null) | .child.pid' <<<"$process")" ||
-      fail 'worker block has no live shell'
-    foreground="$(jq -er '.foreground.pid' <<<"$process")"
-    [[ "$shell" =~ ^[1-9][0-9]*$ && $(<"/proc/$shell/comm") =~ ^-?(zsh|bash)$ ]] || fail 'expected restored shell'
-    [[ "$foreground" == "$shell" ]] || fail 'worker block is not an idle shell'
-    grep -zFxq -- "REX_BLOCK=$block" "/proc/$shell/environ" || fail 'cannot verify worker shell on the host'
-    inspect_processes "$shell" "$block"
-    [[ $(block_call process | jq -er '.foreground.pid') == "$shell" ]] || fail 'worker foreground changed'
+    [[ $(status) == stopped ]] || fail 'worker changed before close'
     close_block >/dev/null
   fi
   # Consume the old block ID before requesting a new one. A lost reply must
   # leave the role unaddressable rather than invite a second launch.
   archive="$(mktemp -d "$role/previous.XXXXXXXX")"
-  for item in block launched pending awaiting-relaunch; do
+  for item in block launch launched pending; do
     if [[ -e "$role/$item" ]]; then mv -- "$role/$item" "$archive/"; fi
   done
 }
