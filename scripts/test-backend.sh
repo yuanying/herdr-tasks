@@ -427,7 +427,7 @@ TEST_PID=777 reject bash "$backend" prompt "$t" work-test 'different child'
 PROCESS='{"child":{"pid":123},"foreground":null}' reject bash "$backend" state "$t" work-test
 PROCESS='{"last_exit":"unknown"}' reject bash "$backend" relaunch "$t" work-test
 # An exit without a remaining foreground is positive evidence of stop.
-[[ $(PROCESS='{"child":null,"foreground":null,"last_exit":{"code":0}}' bash "$backend" state "$t" work-test) == stopped ]]
+[[ $(PROCESS='{"last_exit":{"exit_code":127,"error":"exit status 127"},"home":"/Users/yuanying"}' bash "$backend" state "$t" work-test) == stopped ]]
 rm "$d/restarted"
 # An identical foreground PID on a replacement server must not receive input.
 reject bash "$backend" prompt "$t" work-test 'different instance'

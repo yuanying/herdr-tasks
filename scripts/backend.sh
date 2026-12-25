@@ -189,11 +189,11 @@ status() {
   process="$(block_call process)" || fail 'Rex process unavailable'
   result="$(jq -er '
     def pid: .pid | numbers | select(. > 0 and floor == .);
-    select(has("last_exit") and has("child") and has("foreground"))
+    select(has("last_exit"))
     | if .last_exit == null then
         (.foreground | if .argv0 == "node" and ((.script // "") | endswith("/pi")) then "pi" else .argv0 end) as $app
         | "\(.child|pid) \(.foreground|pid) \($app|strings|select(length > 0))"
-      elif .foreground == null and (.last_exit.code | type == "number") then "exited"
+      elif .child == null and .foreground == null and (.last_exit.exit_code | type == "number") then "exited"
       else error("uncertain Rex exit") end' <<<"$process")" || fail 'invalid Rex process response'
   if [[ "$result" == exited ]]; then echo stopped; return; fi
   read -r child pid app <<<"$result"
