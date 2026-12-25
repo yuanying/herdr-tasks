@@ -25,7 +25,7 @@ herdr-tasks は herdr と Rex の両方でタスクを起動できるように�
 
 ### 本 ADR で決定しないこと
 
-- 再起動後に同じ稼働枠を復元できる条件（委譲先: ADR-0014）。
+- 再起動後に同じ稼働枠を復元できる条件（委譲先: ADR-0015）。
 - モデルの選択と単発レビューの扱い（委譲先: ADR-0010）。
 
 ## Consequences
@@ -47,7 +47,7 @@ herdr-tasks は herdr と Rex の両方でタスクを起動できるように�
 - Related: [ADR-0009 worker の許可ダイアログには coordinator が答える](0009-coordinator-answers-worker-dialogs.md) — 回答方針は維持し、送信先は Rex のみにする。
 - Related: [ADR-0010 agent とモデルを役割で選び、agy のレビューは単発で実行する](0010-role-models-and-one-shot-reviews.md) — 対話は Rex の pi に限定する。
 - Related: [ADR-0011 Rex の poteto-mode 補助席をタスクの稼働枠で管理する](0011-manage-poteto-seats-in-rex.md) — 補助席の稼働枠は維持し、herdr との併用はしない。
-- Related: [ADR-0014 Rex の稼働枠を端末と前景プロセスで照合する](0014-rex-foreground-identity.md) — 同じ Rex 稼働枠の復元は維持する。
+- Related: [ADR-0015 役の生存を Rex と稼働枠だけで判定する](0015-rex-role-identity.md) — 同じ Rex 稼働枠の復元は維持する。
 
 ## References
 

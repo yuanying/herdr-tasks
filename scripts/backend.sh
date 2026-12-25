@@ -9,9 +9,6 @@ source "$here/lib/pi-dialog.sh"
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 # shellcheck source=lib/models.sh
 source "$here/lib/models.sh"
-# shellcheck source=lib/rex-recovery.sh
-source "$here/lib/rex-recovery.sh"
-
 usage() {
   fail 'usage: backend.sh detect | {claim|inspect|check|retire|model-plan|start|spawn|relaunch|session|state|wait|read|prompt|ack|answer|close-worker|stop} TASK_DIR [args]'
 }
@@ -71,7 +68,7 @@ verify_caller() {
 }
 
 instance() {
-  rex api call server.status | jq -er '.instance_id | strings | select(length > 0)'
+  rex api call server.status | jq -er '.instance_id | strings | select(test("^[a-zA-Z0-9_-]+$"))'
 }
 
 require_version() {
@@ -83,8 +80,8 @@ require_version() {
 
 require_run() {
   load_run
-  [[ "$(<"$run/backend")" == "$backend" && "$(<"$run/host")" == "$(hostname)" ]] ||
-    fail 'another backend or host owns this runtime; verify it stopped before retiring'
+  [[ "$(<"$run/host")" == "$(hostname)" ]] ||
+    fail 'another host owns this runtime; verify it stopped before retiring'
   resolve_endpoint
   [[ "$(<"$run/endpoint")" == "$endpoint" ]] || fail 'Rex endpoint does not match the claim'
   verify_caller
@@ -123,9 +120,9 @@ role_path() {
 }
 
 reserve() {
-  role_path "$1"
   mkdir -- "$role" || fail 'agent already reserved; inspect, never retry a start of uncertain outcome'
-  printf '%s\n' "$2" >"$role/cwd"
+  mkdir -- "$role/sessions"
+  printf '%s\n' "$cwd" >"$role/cwd"
 }
 
 load_block() {
@@ -163,14 +160,11 @@ close_block() {
 }
 
 verify_root_receipts() {
-  local pid="$1" launch="$role/launched" records
+  local pid="$1" original="$2" records
+  [[ $(jq -er '.foreground.cwd' <<<"$3") == "$task" ]] || fail 'wrong root cwd; no input sent'
   records="$(block_call program_resume_records)" || fail 'root resume records unavailable; no input sent'
-  # A new pi has no resume command until its first prompt is persisted.
   if jq -e '.records == []' <<<"$records" >/dev/null; then
-    # Never accept the legacy worker PID-file timestamp heuristic for root.
-    [[ -s "$launch/pid" && $(<"$launch/pid") == "$pid" && -s "$launch/starttime" ]] &&
-      launch_alive "$launch" ||
-      fail 'root pi has not reported its session and its launch cannot be verified; send a message by hand; no input sent'
+    [[ "$original" == yes ]] || fail 'unreported root pi; no input sent'
     return
   fi
   jq -e --arg pid "$pid" --arg dir "$role/sessions" '
@@ -180,52 +174,43 @@ verify_root_receipts() {
     fail 'cannot verify root pi receipt directory from foreground resume record; no input sent'
 }
 
-# Root OSC status alone is not liveness: done/error may survive program exit.
+# A restored root can be operated manually. A worker cannot be adopted.
 status() {
-  local pid cwd process result app
-  if [[ "$role" == "$run/agents/$root" ]]; then
-    verify_block
-    process="$(block_call process)" || fail 'Rex process unavailable'
-    pid="$(jq -er 'select(has("last_exit") and .last_exit == null) | .foreground.pid | numbers | select(. > 0)' <<<"$process")" ||
-      fail 'unknown root foreground'
-    app="$(jq -er '.foreground.argv0 | strings | select(length > 0)' <<<"$process")" || fail 'unknown root program'
-    case "${app##*/}" in
-      bash|-bash|zsh|-zsh|sh|-sh|fish|-fish) echo stopped; return ;;
-      pi) ;;
-      *) echo foreign; return ;;
-    esac
-    if [[ "$op" == prompt ]]; then
-      [[ $(jq -r '.foreground.cwd' <<<"$process") == "$task" && -d "$role/sessions" ]] ||
-        fail 'cannot verify root pi working directory or receipt directory; no input sent'
-      verify_root_receipts "$pid"
-    fi
+  local server recorded launched pid child app process result original=no
+  server="$(instance)" || fail 'Rex instance unknown'
+  if [[ -f "$role/launch" ]]; then
+    read -r recorded launched <"$role/launch" || fail 'incomplete launch record'
   else
-    if [[ -f "$role/awaiting-relaunch" ]] || { [[ ! -d "$role/launched" ]] &&
-        compgen -G "$role/before-*" >/dev/null && ! compgen -G "$role/previous.*" >/dev/null; }; then
-      inspect_processes
-      echo stopped; return
-    fi
-    if [[ ! -s "$role/launched/pid" ]]; then inspect_processes; echo starting; return; fi
-    pid="$(<"$role/launched/pid")"
-    if ! launch_alive "$role/launched"; then
-      if block_present; then
-        process="$(block_call process)" || fail 'Rex process unavailable'
-        jq -e --arg pid "$pid" '
-          has("foreground") and (.foreground == null or
-            (.foreground.pid == .child.pid and
-              (if (.foreground.pid | tostring) == $pid then .last_exit != null
-               else (.foreground.argv0 // "" | split("/") | last) != "pi" end)))' <<<"$process" >/dev/null ||
-          fail 'worker block is not an idle shell'
-      fi
-      echo stopped; return
-    fi
-    verify_block
-    cwd="$(<"$role/cwd")"
-    process="$(block_call process)" || fail 'Rex process unavailable'
-    jq -e --arg pid "$pid" --arg cwd "$cwd" '
-      has("last_exit") and .last_exit == null and (.child.pid | tostring) == $pid
-      and (.foreground.pid | tostring) == $pid and .foreground.cwd == $cwd' <<<"$process" >/dev/null ||
-      fail 'cannot confirm the launched pi is the live foreground process in its original cwd'
+    [[ -s "$role/launched/pid" ]] || fail 'launch unknown'
+    recorded='' launched="$(<"$role/launched/pid")"
+  fi
+  [[ "$launched" =~ ^[1-9][0-9]*$ ]] || fail 'invalid launch PID'
+  if ! block_present; then echo stopped; return; fi
+  process="$(block_call process)" || fail 'Rex process unavailable'
+  result="$(jq -er '
+    def pid: .pid | numbers | select(. > 0 and floor == .);
+    select(has("last_exit") and has("child") and has("foreground"))
+    | if .last_exit == null then
+        (.foreground | if .argv0 == "node" and ((.script // "") | endswith("/pi")) then "pi" else .argv0 end) as $app
+        | "\(.child|pid) \(.foreground|pid) \($app|strings|select(length > 0))"
+      elif .foreground == null and (.last_exit.code | type == "number") then "exited"
+      else error("uncertain Rex exit") end' <<<"$process")" || fail 'invalid Rex process response'
+  if [[ "$result" == exited ]]; then echo stopped; return; fi
+  read -r child pid app <<<"$result"
+  # With a known instance the launcher may still be visible before exec.
+  if [[ "$recorded" == "$server" && "$child" == "$launched" && "$pid" == "$launched" ]]; then
+    original=yes
+  elif [[ "$child" == "$pid" && "${app##*/}" =~ ^-?(bash|zsh|sh|fish)$ ]]; then
+    [[ "$role" == "$run/agents/$root" || "$recorded" != "$server" ]] || fail 'unexpected worker shell'
+    echo stopped; return
+  elif [[ -z "$recorded" && "$child" == "$launched" && "$pid" == "$launched" && "${app##*/}" == pi ]]; then
+    original=yes
+  fi
+  if [[ "$role" == "$run/agents/$root" ]]; then
+    if [[ "$original" != yes && "${app##*/}" != pi ]]; then echo foreign; return; fi
+    if [[ "$op" == prompt ]]; then verify_root_receipts "$pid" "$original" "$process"; fi
+  else
+    [[ "$original" == yes ]] || fail 'worker is not the launched pi'
   fi
   result="$(block_call program_status)" || fail 'Rex program status unavailable'
   jq -er --arg pid "$pid" '
@@ -239,48 +224,103 @@ panel_name() {
   [[ "$1" =~ ^panel-[a-z0-9]+(-[a-z0-9]+)+$ ]]
 }
 
-start_rex() {
-  local name="$1" cwd="$2" model="$3" pi created
-  pi="$(command -v pi)" || fail 'pi not found on PATH'
-  [[ "$pi" == /* ]] || fail 'pi must be an executable path on the Rex server'
-  if [[ "$op" == start ]]; then
-    role_path "$name"
-    configure_root
-  fi
-  if [[ "$op" != relaunch ]]; then
-    reserve "$name" "$cwd"
-    mkdir -- "$role/sessions"
-    if [[ "$op" == spawn ]]; then
-      # Persist launch overrides, not the resolved user/task defaults. Never source them.
-      printf '%s\n' "$launch_role" "$explicit_agent" "$explicit_model" "$thinking" >"$role/spawn-options"
+# Only a fresh start can replace this task's own retired root setting.
+retired_root_dir() {
+  local previous="${1%/agents/*}"
+  [[ "${previous%/*}" == "$state_dir" && "${previous##*/}" =~ ^run\.[a-zA-Z0-9]+$ &&
+     "$previous" != "$run" && ! -L "$previous" && -f "$previous/retired" && $(<"$previous/retired") == "$previous" &&
+     -s "$previous/root-request" && "$1" == "$previous/agents/$(<"$previous/root-request")/sessions" ]]
+}
+
+# Plain pi --continue must find this root's conversation without launch flags.
+configure_root() {
+  local dir="$task/.pi" settings="$task/.pi/settings.json" data='{}' tmp
+  [[ ! -L "$dir" && ! -L "$settings" ]] || fail 'refusing symlinked pi settings'
+  if [[ -e "$settings" ]]; then
+    [[ -f "$settings" ]] || fail 'expected a pi settings file'
+    data="$(jq -se 'select(length == 1 and (.[0] | type == "object")) | .[0]' "$settings")" || fail 'invalid pi project settings'
+    if jq -e 'has("sessionDir")' <<<"$data" >/dev/null; then
+      local existing
+      existing="$(jq -er '.sessionDir | strings' <<<"$data")" || fail 'invalid pi sessionDir'
+      if [[ "$existing" == "$role/sessions" ]]; then return; fi
+      retired_root_dir "$existing" || fail 'another pi sessionDir is configured; inspect before recovery'
     fi
   fi
-  local launcher=(/bin/bash "$here/lib/rex-pi.sh" "$role" "$cwd")
-  launcher+=("$pi" --model "$model")
-  if [[ -n "$thinking" ]]; then launcher+=(--thinking "$thinking"); fi
-  if [[ "$op" == relaunch ]]; then launcher+=(--continue); fi
-  if [[ "$op" == start ]]; then launcher+=(--no-approve); fi
-  launcher+=(--session-dir "$role/sessions")
-  if [[ "$op" == relaunch ]]; then relaunch_rex; fi
-  local command=(--env "HERDR_TASKS_REX_ENDPOINT=$endpoint" -- "${launcher[@]}")
-  if [[ "$op" == start ]]; then
-    printf '%s\n' "$name" >"$run/root-request"
-    created="$(rex new --json "$name" --cwd "$cwd" --shell=none "${command[@]}")" ||
-      fail 'session creation unconfirmed; inspect the original server before recovery'
-    session="$(jq -er '.session_id' <<<"$created")"
-    block="$(jq -er '.initial_windows[0].block_ids | select(length == 1) | .[0]' <<<"$created")"
-  else
-    created="$(rex run --json -s "$session" --label "$name" --cwd "$cwd" --shell=none --focus=false "${command[@]}")" ||
-      fail 'worker creation unconfirmed; inspect the original session before recovery'
-    block="$(jq -er '.block_ids | select(length == 1) | .[0]' <<<"$created")"
-  fi
+  mkdir -p -- "$dir"
+  tmp="$(mktemp "$dir/settings.XXXXXXXX")"
+  jq --arg path "$role/sessions" '.sessionDir = $path' <<<"$data" >"$tmp"
+  mv -- "$tmp" "$settings"
+}
+
+# Everything that runs on the worker's side is in this command line.
+pi_command() {
+  local pi
+  pi="$(command -v pi)" && [[ "$pi" == /* ]] || fail 'pi not found on PATH'
+  server="$(instance)" || fail 'cannot identify Rex before launch'
+  command=(--env "HERDR_TASKS_REX_ENDPOINT=$endpoint" -- /usr/bin/env -u PI_CODING_AGENT_SESSION_DIR
+    "$pi" --model "$selected_model")
+  if [[ -n "$thinking" ]]; then command+=(--thinking "$thinking"); fi
+  command+=("$@" --session-dir "$role/sessions")
+}
+
+run_worker() {
+  local created
+  created="$(rex run --json -s "$session" --label "$name" --cwd "$cwd" --shell=none --focus=false "${command[@]}")" ||
+    fail 'worker creation unconfirmed; inspect the original session before recovery'
+  block="$(jq -er '.block_ids | select(length == 1) | .[0]' <<<"$created")"
+  record_launch
+}
+
+# The block is recorded first so that an unconfirmed launch can be read and closed.
+# Only the launch record, written last, makes it an input destination.
+record_launch() {
+  local pid
   valid_id session "$session" && valid_id block "$block" || fail 'unknown Rex creation response; do not retry'
-  if [[ "$op" == start ]]; then printf '%s\n' "$session" >"$run/session"; fi
   printf '%s\n' "$block" >"$role/block"
-  verify_block
-  jq -cn --arg session "$session" --arg block "$block" --arg model "$model" --arg thinking "$thinking" \
+  pid="$(block_call process | jq -er 'select(has("last_exit") and .last_exit == null)
+    | .child.pid | numbers | select(. > 0 and floor == .)')" || fail 'launch unconfirmed; do not retry'
+  [[ "$(instance)" == "$server" ]] || fail 'Rex changed during launch; do not retry'
+  printf '%s %s\n' "$server" "$pid" >"$role/launch"
+  jq -cn --arg session "$session" --arg block "$block" --arg model "$selected_model" --arg thinking "$thinking" \
     '{session_id:$session,block_id:$block,agent:"pi",model:$model,
       thinking:(if $thinking == "" then null else $thinking end)}'
+}
+
+# Sets agent/model/thinking from the arguments, falling back to values already set by the caller.
+launch_options() {
+  local seen=' '
+  if [[ ${1:-} == --role && "$launch_role" != coordinator && "$launch_role" != supervisor ]]; then
+    case "${2:-}" in implement|design|review-of-astra|review-of-opus) launch_role="$2" ;; *) usage ;; esac
+    shift 2
+  fi
+  while (( $# )); do
+    [[ $# -ge 2 && -n "$2" && "$seen" != *" $1 "* ]] || usage
+    case "$1" in
+      --agent) agent="$2" ;;
+      --model) model="$2" ;;
+      --thinking) thinking="$2" ;;
+      *) usage ;;
+    esac
+    seen+="$1 "
+    shift 2
+  done
+  case "$thinking" in ''|off|minimal|low|medium|high|xhigh|max) ;; *) fail 'invalid pi thinking level' ;; esac
+  if panel_name "$name"; then
+    [[ "$agent" == pi && -n "$model" ]] || fail 'panel requires explicit --agent pi --model'
+  fi
+  resolve_model "$task" "$launch_role" ${agent:+--agent "$agent"} ${model:+--model "$model"}
+  check_interactive_model
+}
+
+check_seat() {
+  if [[ "$name" == work-* ]]; then
+    [[ "$cwd" == "$task/worktrees/"* ]] || fail 'worker cwd must be in the task worktrees'
+  elif panel_name "$name"; then
+    [[ "$(model_setting "$task/TASK.md" poteto-mode task)" == 有効 ]] || fail 'panel requires poteto-mode'
+    [[ "$cwd" == "$task/notes/poteto/$name" ]] || fail 'panel cwd must be its own notes/poteto directory'
+  else
+    usage
+  fi
 }
 
 receipt() {
@@ -308,7 +348,7 @@ if [[ "$op" == inspect ]]; then
   load_run
   (
     cd "$run"
-    for key in backend host endpoint instance session root-request; do
+    for key in host endpoint session root-request; do
       [[ ! -f "$key" ]] || printf '%s: %s\n' "$key" "$(<"$key")"
     done
     for agent in agents/*; do
@@ -321,8 +361,9 @@ if [[ "$op" == inspect ]]; then
   )
   exit
 fi
-backend="$(detect)"
+detect >/dev/null
 
+agent='' model='' thinking='' launch_role=implement
 case "$op" in
   claim)
     [[ $# == 0 || ( $# == 1 && "$1" == --verified-stopped ) ]] || usage
@@ -334,13 +375,10 @@ case "$op" in
     resolve_endpoint
     verify_caller
     require_version
-    server="$(instance)" || fail 'cannot identify Rex server'
     run="$(mktemp -d "$state_dir/run.XXXXXXXX")"
     mkdir -- "$run/agents"
-    printf '%s\n' "$backend" >"$run/backend"
     hostname >"$run/host"
     printf '%s\n' "$endpoint" >"$run/endpoint"
-    printf '%s\n' "$server" >"$run/instance"
     printf '%s\n' "$run" >"$run/pointer"
     mv -- "$run/pointer" "$active"
     ;;
@@ -354,7 +392,7 @@ case "$op" in
   check)
     [[ $# == 0 ]] || usage
     require_run
-    echo "$backend"
+    echo rex
     ;;
   model-plan)
     # Print the plan for a separate launch; no socket access or reservation.
@@ -365,83 +403,61 @@ case "$op" in
     fi
     printf 'agent: %s\nmodel: %s\n' "$selected_agent" "$selected_model"
     ;;
-  start|spawn|relaunch)
+  start)
     lock; require_run
-    saved_agent='' saved_model='' saved_thinking=''
-    if [[ "$op" == relaunch ]]; then
-      [[ $# -ge 1 ]] || usage
-      prepare_relaunch "$1"
+    [[ $# -ge 1 && ( "$1" == coord-* || "$1" == supervisor ) ]] || usage
+    [[ ! -e "$run/root-request" ]] || fail 'session start already reserved; do not retry'
+    name="$1" cwd="$task" launch_role=coordinator
+    if [[ "$name" == supervisor ]]; then launch_role=supervisor; fi
+    launch_options "${@:2}"
+    role_path "$name"
+    pi_command --no-approve
+    configure_root
+    reserve
+    printf '%s\n' "$name" >"$run/root-request"
+    created="$(rex new --json "$name" --cwd "$cwd" --shell=none "${command[@]}")" ||
+      fail 'session creation unconfirmed; inspect the original server before recovery'
+    session="$(jq -er '.session_id' <<<"$created")"
+    block="$(jq -er '.initial_windows[0].block_ids | select(length == 1) | .[0]' <<<"$created")"
+    printf '%s\n' "$session" >"$run/session"
+    record_launch
+    ;;
+  spawn)
+    lock; require_run
+    [[ $# -ge 2 ]] || usage
+    name="$1"
+    cwd="$(cd -P -- "$2" && pwd)" || fail 'invalid worker cwd'
+    check_seat
+    launch_options "${@:3}"
+    role_path "$name"
+    pi_command
+    reserve
+    # The overrides, not the resolved defaults, so that relaunch follows later settings.
+    printf '%s\n' "$launch_role" "$agent" "$model" "$thinking" >"$role/spawn-options"
+    run_worker
+    ;;
+  relaunch)
+    lock; require_run
+    [[ $# -ge 1 ]] || usage
+    load_block "$1"
+    name="$1" cwd="$(<"$role/cwd")"
+    check_seat
+    [[ $(cd -P -- "$cwd" && pwd) == "$cwd" && -d "$role/sessions" ]] || fail 'original cwd or conversation missing'
+    if [[ -f "$role/spawn-options" ]]; then
+      { IFS= read -r launch_role && IFS= read -r agent && IFS= read -r model && IFS= read -r thinking; } \
+        <"$role/spawn-options" || fail 'incomplete spawn options'
     fi
-    if [[ "$op" == start ]]; then
-      [[ $# -ge 1 && ( "$1" == coord-* || "$1" == supervisor ) ]] || usage
-      [[ ! -e "$run/root-request" ]] || fail 'session start already reserved; do not retry'
-      name="$1" cwd="$task" launch_role=coordinator
-      if [[ "$name" == supervisor ]]; then launch_role=supervisor; fi
-      shift
-    else
-      if [[ "$op" == spawn ]]; then
-        [[ $# -ge 2 ]] || usage
-        cwd="$(cd -P -- "$2" && pwd)" || fail 'invalid worker cwd'
-      fi
-      if [[ "$1" == work-* ]]; then
-        [[ "$cwd" == "$task/worktrees/"* ]] || fail 'worker cwd must be in the task worktrees'
-      elif panel_name "$1"; then
-        [[ "$(model_setting "$task/TASK.md" poteto-mode task)" == 有効 ]] || fail 'panel requires poteto-mode'
-        [[ "$cwd" == "$task/notes/poteto/$1" ]] || fail 'panel cwd must be its own notes/poteto directory'
-      else
-        usage
-      fi
-      name="$1" launch_role=implement
-      shift
-      if [[ "$op" == spawn ]]; then
-        shift
-      elif [[ -f "$role/spawn-options" ]]; then
-        {
-          IFS= read -r launch_role && IFS= read -r saved_agent &&
-            IFS= read -r saved_model && IFS= read -r saved_thinking
-        } <"$role/spawn-options" || fail 'incomplete spawn options'
-      fi
-      if [[ ${1:-} == --role ]]; then
-        [[ $# -ge 2 ]] || usage
-        case "$2" in implement|design|review-of-astra|review-of-opus) launch_role="$2" ;; *) usage ;; esac
-        shift 2
-      fi
-    fi
-    thinking='' explicit_agent='' explicit_model=''
-    model_args=("$task" "$launch_role")
-    while (( $# )); do
-      [[ $# -ge 2 && -n "$2" ]] || usage
-      if [[ "$1" == --thinking ]]; then
-        [[ -z "$thinking" ]] || fail 'duplicate --thinking'
-        thinking="$2"
-      else
-        case "$1" in
-          --agent) explicit_agent="$2" ;;
-          --model) explicit_model="$2" ;;
-        esac
-        model_args+=("$1" "$2")
-      fi
-      shift 2
+    launch_options "${@:2}"
+    pi_command --continue
+    [[ $(status) == stopped ]] || fail 'only stopped workers can be relaunched'
+    if block_present; then close_block >/dev/null; fi
+    # Consume the old block ID before requesting a new one. A lost reply must
+    # leave the role unaddressable rather than invite a second launch.
+    archive="$(mktemp -d "$role/previous.XXXXXXXX")"
+    for item in block launch launched pending; do
+      if [[ -e "$role/$item" ]]; then mv -- "$role/$item" "$archive/"; fi
     done
-    thinking="${thinking:-$saved_thinking}"
-    case "$thinking" in
-      ''|off|minimal|low|medium|high|xhigh|max) ;;
-      *) fail 'invalid pi thinking level' ;;
-    esac
-    if [[ -z "$explicit_agent" && -n "$saved_agent" ]]; then
-      explicit_agent="$saved_agent"
-      model_args+=(--agent "$explicit_agent")
-    fi
-    if [[ -z "$explicit_model" && -n "$saved_model" ]]; then
-      explicit_model="$saved_model"
-      model_args+=(--model "$explicit_model")
-    fi
-    if panel_name "$name"; then
-      [[ "$explicit_agent" == pi && -n "$explicit_model" ]] || fail 'panel requires explicit --agent pi --model'
-    fi
-    resolve_model "${model_args[@]}"
-    check_interactive_model
-    start_rex "$name" "$cwd" "$selected_model"
+    run_worker
     ;;
   session)
     [[ $# == 0 ]] || usage
@@ -476,17 +492,16 @@ case "$op" in
     [[ ! -e "$role/pending" ]] || fail 'prior delivery unconfirmed; inspect and use ack only with a pi receipt; do not resend'
     jq -en --arg text "$2" '$text | explode | all(. == 10 or . == 9 or (. >= 32 and (. < 127 or . > 159)))' >/dev/null ||
       fail 'prompt contains terminal control characters'
+    marker="herdr-tasks delivery: $(uuidgen)"
+    # One write: bracketed paste, then Return. Never split submission into two RPCs.
+    payload="$(jq -cn --arg block "$block" --arg data $'\e[200~'"$2"$'\n\n'"$marker"$'\e[201~\r' '{block_id:$block,args:{data:$data}}')"
     for _ in $(seq 1 30); do
       current="$(status)" || fail 'agent readiness unknown; no input sent'
       [[ "$current" != starting ]] && break
       sleep 1
     done
     [[ "$current" == idle || "$current" == done ]] || fail 'pi not at rest; no input sent'
-    marker="herdr-tasks delivery: $(uuidgen)"
-    # One write: bracketed paste, then Return. Never split submission into two RPCs.
-    payload="$(jq -cn --arg block "$block" --arg data $'\e[200~'"$2"$'\n\n'"$marker"$'\e[201~\r' '{block_id:$block,args:{data:$data}}')"
     printf '%s\n' "$marker" >"$role/pending"
-    verify_block
     rex api call -s "$session" com.superlogical.terminal.write "$payload" >/dev/null ||
       fail 'Rex input outcome unknown; do not resend'
     for _ in $(seq 1 30); do
@@ -500,8 +515,6 @@ case "$op" in
     [[ $# == 3 && -n "$2" && -n "$3" ]] || usage
     lock; require_run; load_block "$1"
     [[ "$block" != "$REX_BLOCK" ]] || fail 'do not answer the calling agent'
-    # Without a dialog, the keys would become a prompt in the pi editor.
-    [[ "$(status)" == blocked ]] || fail 'pi is not blocked on a dialog; no input sent'
     screen() { rex capture -s "$session" -b "$block" --trim | tail -n 80; }
     pos="$(screen | pi_dialog_choice "$2" "$3")" || fail 'dialog changed or choice not offered; no input sent'
     read -r index count <<<"$pos"
@@ -510,7 +523,8 @@ case "$op" in
     for (( i = 0; i < count; i++ )); do keys+=k; done
     for (( i = 0; i < index; i++ )); do keys+=j; done
     payload="$(jq -cn --arg block "$block" --arg data "$keys"$'\r' '{block_id:$block,args:{data:$data}}')"
-    verify_block
+    # Without a dialog, the keys would become a prompt in the pi editor.
+    [[ $(status) == blocked ]] || fail 'pi is not blocked on a dialog; no input sent'
     rex api call -s "$session" com.superlogical.terminal.write "$payload" >/dev/null ||
       fail 'Rex input outcome unknown; inspect the dialog, do not answer again blindly'
     for _ in $(seq 1 10); do
