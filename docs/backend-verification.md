@@ -8,6 +8,15 @@
 - coordinator が隔離 Rex 1.0.1 / rev 31 の専用ソケットで `server.version/status`、`new` の完全 ID、`process.child/foreground` と `last_exit=null`、素の Bash で `program_status.records=[]`、`send` / `send-key` / `capture` を実測した。素の Bash では `REX_BLOCK` があり `REX_SERVER` は空だった。このため Unix ソケットの明示と呼び出し元 block の所属照合を実装した。
 - worker の実機実行はツール単位のサンドボックス外許可が下りず、実行していない（通常 HOME の `pi --help` でも既存 trust ロックへの書き込みが拒否された）。実 pi の OSC レコードと前景の照合、ブラケットペーストと JSONL 受領、実 worker / supervisorは未検証。devbox、外部ホスト、既存設定・セッション・認証は対象外。以下は改めて承認された場合の再現手順。
 
+## 役ごとの起動記録と再起動後の受領（2026-12-25）
+
+Linux、Rex 1.0.1 / API revision 31。専用 HOME、Unix ソケット、state-dir、空の設定、復元ありの専用サーバーを使った。認証を引き継がず、接続先を localhost の閉じたポートにしたダミー provider を使用した。既定サーバーは操作していない。検証スクリプトから、隔離 console、次に記録した root の完全 ID を `REX_BLOCK` に指定して操作した。root の会話の手動再開は今回試していない。
+
+1. `claim` → `start` → `spawn`。worker の起動直後は子と前景が PID 778321、`argv0: node`、`script: /usr/local/bin/pi`。空の作業ディレクトリで trust の質問に **Do not trust** を選んだ。起動記録を一時的に旧形式の `launched/pid` のみにして `state` が `idle`。記録を戻し、`prompt` が `pi receipt confirmed`。
+2. 専用サーバーの PID に SIGTERM を送り、終了を待って同じ設定で再起動。instance が変わり、同じ worker block の子と前景はともに zsh（PID 779480）、`last_exit: null`。`state` は `stopped`。
+3. `relaunch` で新しい block に pi（PID 779931）が起動し、`prompt` が再び `pi receipt confirmed`。両指示の検索で該当した JSONL は 1 ファイル。確認したのは指示の受領でありモデルの応答ではない。
+4. 別の worker（`--shell=none`、PID 780936）で `/quit`。2 秒後に block は一覧から消え、`process` は block not found、`state` は `stopped`。終了後に block が残る場合の `last_exit` の形は実機未確認（モックのみ）。macOS と別ホストでの起動も未検証。
+
 ## Rex 再起動時の復元（2026-12-22）
 
 Linux 上の Rex 1.0.1 / API revision 31 の既存ログと稼働中の端末を読み取った。検証のためにサーバーを停止・再起動していない。

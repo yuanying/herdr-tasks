@@ -143,4 +143,5 @@ herdr-tasks は 1 タスク = 1 workspace で coordinator を常駐させる（A
 
 ## Related ADRs
 
+- Related: [ADR-0015 役の生存を Rex と稼働枠だけで判定する](0015-rex-role-identity.md) — supervisor も root として照合する。
 - Related: [ADR-0013 端末のバックエンドを Rex に限定する](0013-rex-only.md) — 監督対象と取り次ぎ先は同じ Rex サーバーに限定する。

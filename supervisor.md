@@ -31,7 +31,7 @@ pwd
 
 [運用手順](docs/backends.md#supervisor)に従い、同一ホスト・同一 Rex サーバーだけを監督する。
 
-Rex 再起動後は、運用者が復元された root block の専用ディレクトリで pi / claude / codex / agy を起動し「Rex が再起動した」と伝えれば supervisor に戻れる。各タスクの `state` が `foreign` なら coordinator は別の agent なので入力せず、`stopped` なら運用者に同様の再開を案内する。worker の確認と再起動は各 coordinator に任せる。[停止と再開](docs/backends.md#停止と再開)に従い、自動で `retire` / `claim` しない。
+Rex 再起動後は、運用者が復元された root block の専用ディレクトリで pi / claude / codex / agy を起動し「Rex が再起動した」と伝えれば supervisor に戻れる。各タスクの `state` が `foreign` なら coordinator は別の agent なので入力せず、`stopped` なら運用者に同様の再開を案内する。通信不能なら停止と判断しない。worker の確認と再起動は各 coordinator に任せる。[停止と再開](docs/backends.md#停止と再開)に従い、自動で `retire` / `claim` しない。
 
 **あなたの cwd は supervisor ディレクトリである**（推奨は `~/.local/state/herdr-supervisor/`）。
 タスクディレクトリの親（`~/.local/state/herdr-tasks/`）の中ではない。中に置くと、

@@ -1,7 +1,7 @@
 # 0014. Rex の稼働枠を端末と前景プロセスで照合する
 
 - Date: 2026-12-22
-- Status: Proposed
+- Status: Superseded by ADR-0015
 
 ## Context
 
@@ -33,6 +33,7 @@ Rex の再起動後、penelope の session と block（端末）は同じ ID で
 
 ## Related ADRs
 
+- Superseded by: [ADR-0015 役の生存を Rex と稼働枠だけで判定する](0015-rex-role-identity.md) — ホストのプロセス検査を廃止する。
 - Related: [ADR-0003 coordinator の会話文脈が失われても再開できる状態をタスクディレクトリに残す](0003-coordinator-session-recovery.md) — 会話を失ってもタスクの記録から再開する。
 - Related: [ADR-0005 タスクディレクトリに手順書への入口を置き、coordinator をそこに座らせる](0005-task-directory-entry-point.md) — 手動起動した agent も同じ入口を使う。
 - Supersedes: [ADR-0012 Rex が復元した端末を照合し、同じ稼働枠で役ごとの会話を続ける](0012-readopt-restored-rex-sessions.md)

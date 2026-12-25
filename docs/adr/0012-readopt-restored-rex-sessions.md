@@ -32,6 +32,7 @@ Rex は停止時に session 内のプログラムを終了する。観測した�
 
 ## Related ADRs
 
+- Related: [ADR-0015 役の生存を Rex と稼働枠だけで判定する](0015-rex-role-identity.md) — ADR-0014 の後継。
 - Superseded by: [ADR-0014 Rex の稼働枠を端末と前景プロセスで照合する](0014-rex-foreground-identity.md)
 - Related: [ADR-0013 端末のバックエンドを Rex に限定する](0013-rex-only.md) — 同じ Rex 稼働枠の復元は維持する。
 - Related: [ADR-0008 停止したタスクを別のターミナルバックエンドで復旧する](0008-recover-tasks-between-terminal-backends.md) — 切替ではなく同じ稼働枠の復元だけを例外にする。

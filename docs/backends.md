@@ -43,7 +43,7 @@ B="<herdr-tasks スキルへの絶対パス>/scripts/backend.sh"  # 実行時は
 
 タスクディレクトリを作ったら、**`TASK.md` 等の記録や session を作る前に** `"$B" claim "$TASK_DIR"` で排他的な稼働枠を確保する。supervisor は `herdr-supervisor` の専用ディレクトリを `TASK_DIR` の代わりに用いる。既存の記録があり枠が無い場合は、自動では新規と見なさない（下記「停止と再開」）。
 
-管理情報は `.herdr-tasks-runtime/` にあり、作成を要求する**前に**役名を予約し、成功応答の ID を保存する。ここには通信先・実行ホスト・取得時の Rex server instance（調査用）・生成した端末 ID・pi の隔離 session ディレクトリを保管する。タスクの進捗表とは別の一時実体の記録で、古い世代も調査用にそのまま残る。pi の会話を含むので共有・コミットしない。
+管理情報は `.herdr-tasks-runtime/` にあり、作成を要求する**前に**役名を予約し、成功応答の ID を保存する。ここには通信先・実行ホスト・稼働枠取得時の Rex server instance（調査用）・役ごとの起動時の instance と子 PID（`launch`）・端末 ID・pi の隔離 session ディレクトリを保管する。タスクの進捗表とは別の一時実体の記録で、古い世代も調査用にそのまま残る。pi の会話を含むので共有・コミットしない。
 
 - `"$B" start "$TASK_DIR" "$COORD_NAME"`。Rex の session / 先頭 window / block の作成と pi 起動は `rex new` の一操作で行う。root は task cwd（supervisor ならその専用ディレクトリ）、他の役は `spawn` で task session 内の新しい window に立てる。返る ID は `TASK.md` の実行環境にバックエンド名と併記できるが、**自動操作は稼働枠に保存した ID を使う**。起動結果が不明なら再度 `start` しない。
 
@@ -88,18 +88,12 @@ worker / 補助席の block には手入力・別の agent 起動・他の sessi
    - 手動起動の pi は `.pi/` に対して project trust の確認を出すことがある。`Trust` / `Do not trust` どちらでも `sessionDir` の会話は見つかる。確認を出さずに起動するには `pi --no-approve`（続けるなら `--continue` も付ける）。
 2. root はこの block の前景の agent。シェルなら `state` は `stopped`、pi 以外の agent なら `foreign`。別の agent には運用者が直接伝える。pi への `prompt` は前景 PID の状態と専用 cwd に加え、次のいずれかで受領先を確かめる。
    - `program_resume_records` に前景 PID の pi の報告が 1 件あり、`--session-dir` が役の `sessions/` と一致する。不一致や曖昧な報告なら送らない。
-   - 再開記録が空の場合に限り、前景 PID が `start` の記録した `launched/pid` と一致し、ホストの `/proc` で Rex サーバーの実在と `launched/starttime` の一致を確認する。新しい会話では pi が最初のメッセージを保存するまで再開記録がないため、起動時に指定した保存先を使う。
-   - 手動起動の pi で報告がまだ無ければ、自動送信はできない。保存先を起動引数や環境で上書きせず、最初のメッセージを手で入力する。
-3. coordinator は会話だけを失った場合も `STATE.md` と `inspect` / `state`、Git・PR を照合する。worker / 補助席は起動 PID が消えたか起動時刻が違えば `stopped`（時刻のない旧記録は PID ファイルの更新後に起動したプロセスを別物とみなす）。Rex が記録した PID を生きた前景として報告していれば、矛盾を停止とみなさず調査する。旧復旧手順で再起動待ちの役も `stopped` とする。未完で `stopped` の役だけを root block から戻す。
-
-   ```bash
-   "$B" relaunch "$TASK_DIR" "$WORKER_NAME"
-   "$B" prompt "$TASK_DIR" "$WORKER_NAME" "Rex サーバーの再起動から戻った。指示ファイルと git の状態を確かめて続けよ"
-   ```
+   - 再開記録が空なら、役の起動時と同じ instance で、子 PID と前景 PID がともに起動 PID と一致する場合に限り、起動時に指定した保存先を使う。手動で開いた新しい会話には運用者が最初のメッセージを入力する。
+3. coordinator は会話だけを失った場合も `STATE.md` と `inspect` / `state`、Git・PR を照合する。worker / 補助席の本人確認には、起動時の instance と子 PID、前景 PID、cwd を使う。旧記録（`launched/pid`）はその役の再起動まで instance 比較を省く。起動記録が不完全なら調査する。未完で `stopped` の役だけを root block から戻す。
 
    `relaunch TASK_DIR NAME [--role ROLE] [--agent pi] [--model MODEL] [--thinking LEVEL]`。cwd は記録から、worker / 補助席の役割と明示した agent・モデル・thinking は `spawn` 時の記録から復元する。今回の明示引数があれば項目ごとに優先する。未指定のモデル等は通常の設定から解決する。記録の無い旧 worker の既定は `implement` なので、異なる役割や明示引数は再指定する。旧補助席には `--agent pi --model MODEL` を明示する。root 自身には `relaunch` を使わない。
 
-Linux ホストの全プロセスが見える `/proc` と `/usr/bin/python3`（3.7 以上）が必要。`state` と `relaunch` は `server.status` の PID がホストの `/proc` で rex と確認できなければ停止と判断しない。記録した起動プロセスがまだ生きていれば戻さない。旧 block が残る場合はそのシェルの所属と、Rex 起動前から同じ block に残るプロセスが無いことも調べる。空のシェルだけを閉じる。旧 block が消えていればその検査と閉鎖は省く。どちらも同じ session の新 block で、同じ保存先から `--continue` する。旧起動と未確認の指示は役の `previous.*` に退避する。別の前景、検査不能、起動や着弾が不明な場合は止まり、実物と成果を確認する。自動再試行や旧指示の再送はしない。
+worker / 補助席の `stopped` は、block が全体の一覧から消えた、`process` の `last_exit` が終了を示し前景がない、または Rex の再起動後に子と前景が同じシェルになった場合。通信不能、別の前景、応答の欠落は停止とみなさない。Rex の外に切り離されて残ったプロセスは検出できない。異常終了や detach で残存が疑われるときは再起動せず運用者に調査を頼む。旧 block が残れば停止を再確認して閉じ、なければ閉鎖を省く。どちらも同じ session の新 block で、同じ保存先から `--continue` する。旧起動と未確認の指示は役の `previous.*` に退避する。別の前景、検査不能、起動や着弾が不明な場合は止まり、実物と成果を確認する。自動再試行や旧指示の再送はしない。
 
 **Rex 自身の自動再開は前提にしない。** 運用者が再開ルールを試す場合の候補は `~/.config/rex/init.lua` の次の 1 行（スキルからは変更しない）。`rex config check` で pi の `--session-dir kept` を確認し、対象サーバーを照合してから `rex config reload` で反映する。ただし 1.0.1 の隔離実験では設定が受理されても `no_rule` で pi は再開されなかった。手動復旧にこの設定は不要。別の版や設定で pi が起動していたら二重に起動しない。
 
