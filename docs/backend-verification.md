@@ -18,6 +18,15 @@ devbox から `rex --autostart=false -S ssh://augusta.fraction.lan` を直接使
 - 接続拒否・到達不能は終了 4、応答するサーバーの存在しない block は 3。稼働中にも一度、接続が 10 秒でタイムアウトした。スリープそのものは試していない。
 - 検証用 session とディレクトリを削除後、開始時と同じ二つの session ID と検証用ディレクトリの不在を確認した。worktree からの push や backend.sh での再起動・復旧はこの検証に含まない。
 
+## 別ホストの worker の通し検証（2026-12-25）
+
+boucherie の coordinator が `ba923ec` の `backend.sh` から augusta.fraction.lan の検証用 worktree を操作した。変更前に作った稼働枠でも `check` は成功し、`state` で手元の root は working、worker は done と読めた。
+
+- `spawn --host` は約 2.3 秒で成功。手動検証で未確認だった claude-bridge/claude-opus-5-5 が応答した。`state` で idle、`prompt` で受領、`wait` で done、`read` で報告を確認した。
+- 検証用 worker の記録上のホストを一時的に到達不能な 192.0.2.1 に替えた。`state`、`relaunch`、`prompt` は失敗し、`wait` は約 52 秒後に停止ではなく不明で終了した。実際の切断や Mac のスリープは試していない。
+- ホストを戻すと done。稼働中の `relaunch` は拒否された。`/quit` 後の stopped からは同じ session の別 block に再起動できた。再度受領を確認し、前の指示で作ったファイル名を尋ねると、`second.txt` に `first.txt` と記録した。成果は `scp` で回収した。
+- `close-worker` 後は検証前と同じ二つの session ID に戻った。消えた session の `state` は不明。Mac からの push と `answer` は未検証。
+
 ## 役ごとの起動記録と再起動後の受領（2026-12-25）
 
 Linux、Rex 1.0.1 / API revision 31。専用 HOME、Unix ソケット、state-dir、空の設定、復元ありの専用サーバーを使った。認証を引き継がず、接続先を localhost の閉じたポートにしたダミー provider を使用した。既定サーバーは操作していない。検証スクリプトから、隔離 console、次に記録した root の完全 ID を `REX_BLOCK` に指定して操作した。初回の検証では root の会話の手動再開は試していない。

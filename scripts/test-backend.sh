@@ -365,9 +365,13 @@ reject bash "$backend" prompt "$t" "$seat" 'first'
 rm "$d/lost"
 reject bash "$backend" ack "$t" "$seat"
 grep -Fq 'no confirmed pi receipt' "$d/rejected"
-tail -1 "$d/writes" | jq '{type:"message",message:{role:"user",content:.data[6:-7]}}' >"$(<"$d/session-dir")/late.jsonl"
+tail -1 "$d/writes" | jq -c '{type:"message",message:{role:"user",content:.data[6:-7]}}' >"$(<"$d/session-dir")/late.jsonl"
 bash "$backend" ack "$t" "$seat"
 bash "$backend" prompt "$t" "$seat" 'next'
+
+# An unfinished later JSONL must not hide a receipt already recorded by pi.
+printf '{"type":' >"$(<"$d/session-dir")/unfinished.jsonl"
+bash "$backend" prompt "$t" "$seat" 'receipt before incomplete file'
 
 # Only the root may close this seat, and closing does not free its reservation.
 REX_BLOCK="$WORKER" reject bash "$backend" close-worker "$t" "$seat"
@@ -546,7 +550,10 @@ jq -e '.data | contains("new instructions")' "$m/writes" >/dev/null
 
 # No write if the latest instructions could not be delivered.
 touch "$m/offline"
-reject bash "$backend" prompt "$t" work-apple 'stale'
+rc=0
+bash "$backend" prompt "$t" work-apple 'stale' >"$d/rejected" 2>&1 || rc=$?
+[[ "$rc" == 1 ]]
+grep -Fq 'no input sent' "$d/rejected"
 [[ $(wc -l <"$m/writes") == 1 ]]
 rm "$m/offline"
 # A directory claimed by another coordinator must not be overwritten.

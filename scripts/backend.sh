@@ -295,13 +295,22 @@ remote() {
 
 sync_worker() (
   [[ -n "$host" ]] || exit 0
-  local tmp entry name="${role##*/}" src
+  local tmp='' entry name="${role##*/}" src
+  # Keep errexit active for the whole copy, including local preparation.
+  finish_copy() {
+    local rc=$?
+    if [[ -n "$tmp" ]]; then rm -rf -- "$tmp"; fi
+    if (( rc != 0 )); then
+      if [[ "$op" == prompt ]]; then fail 'worker copy failed; no input sent'; fi
+      fail 'worker copy failed; no launch requested'
+    fi
+  }
+  trap finish_copy EXIT
   for src in "$task/TASK.md" "$task/notes/workers/$name.md"; do
     [[ -f "$src" && ! -L "$src" && "$(cd -P -- "${src%/*}" && pwd)" == "${src%/*}" ]] ||
       fail 'expected regular task and worker instructions'
   done
   tmp="$(mktemp -d)"
-  trap 'rm -rf -- "$tmp"' EXIT
   mkdir -p "$tmp/skill/harness" "$tmp/notes/workers"
   cp "$task/TASK.md" "$tmp/"
   cp "$task/notes/workers/$name.md" "$tmp/notes/workers/"
@@ -421,14 +430,11 @@ check_seat() {
 }
 
 receipt_lines() {
-  local f
+  local scan='cd "$1" && grep -hF -- "$2" ./*.jsonl'
   if [[ -n "$host" ]]; then
-    remote /bin/bash -c 'cd "$1" && grep -hF -- "$2" ./*.jsonl' receipt "$logs" "$1"
+    remote /bin/bash -c "$scan" receipt "$logs" "$1"
   else
-    for f in "$logs"/*.jsonl; do
-      [[ -f "$f" ]] || continue
-      jq -c --arg marker "$1" 'select(tostring | contains($marker))' "$f"
-    done
+    /bin/bash -c "$scan" receipt "$logs" "$1"
   fi
 }
 
