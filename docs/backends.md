@@ -71,17 +71,17 @@ worker / 補助席の block には手入力・別の agent 起動・他の sessi
 
 ## 別ホストの worker
 
-devbox の coordinator が自分の root block から、指定した `work-*` だけを別ホストに置く。補助席は対象外。例は boucherie の penelope から augusta の apple-ui を担当させる場合。ホストはユーザーが認めた接続先を使う。SSH のホスト鍵・認証、稼働中の Rex、対話シェルの pi とモデル、GitHub 認証を相手側で確認する。鍵や設定は送らず、追加の許可や設定変更が必要ならユーザーに確認する。ホスト名は英数字で始まり、以降は英数字・ドット・ハイフンだけ。Rex のホスト登録は不要。
+devbox の coordinator が自分の root block から、指定した `work-*` だけを別ホストに置く。補助席は対象外。例は boucherie の penelope から augusta の apple-ui を担当させる場合。ホストはユーザーが認めた接続先を使う。backend.sh は許可の有無を検査しない。許可を確認できなければ送信・起動しない。SSH のホスト鍵・認証、稼働中の Rex、対話シェルの pi とモデル、GitHub 認証を相手側で確認する。鍵や設定は送らず、追加の許可や設定変更が必要ならユーザーに確認する。ホスト名は英数字で始まり、以降は英数字・ドット・ハイフンだけ。Rex のホスト登録は不要。
 
 ### Mac に worktree を用意する
 
 coordinator がサンドボックス内から SSH を実行する。各コマンドは別々に実行し、失敗したら止まる。clone が無いときだけ ghq get を使う。origin と既定ブランチを確認し、fetch 後の SHA を記録する。
 
 ```bash
-ssh -o BatchMode=yes -o ConnectTimeout=10 augusta.fraction.lan 'ghq get github.com/yuanying/penelope'
-ssh -o BatchMode=yes -o ConnectTimeout=10 augusta.fraction.lan '/Users/yuanying/bin/herdr-task-worktree fetch --repo "/Users/yuanying/src/github.com/yuanying/penelope"'
-ssh -o BatchMode=yes -o ConnectTimeout=10 augusta.fraction.lan 'git -C "/Users/yuanying/src/github.com/yuanying/penelope" rev-parse origin/main'
-ssh -o BatchMode=yes -o ConnectTimeout=10 augusta.fraction.lan 'ls -la "/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie"'
+ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 augusta.fraction.lan 'zsh -lc "ghq get -p github.com/yuanying/penelope"'
+ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 augusta.fraction.lan '/Users/yuanying/bin/herdr-task-worktree fetch --repo "/Users/yuanying/src/github.com/yuanying/penelope"'
+ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 augusta.fraction.lan 'git -C "/Users/yuanying/src/github.com/yuanying/penelope" rev-parse origin/main'
+ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 augusta.fraction.lan 'ls -la "/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie"'
 ```
 
 相手の置き場は `~/.local/state/herdr-tasks/<タスク名>-from-<devbox の hostname>`。新規なら最後の ls で存在しないことを確かめる。既存なら `.origin` が `boucherie:/home/yuanying/.local/state/herdr-tasks/penelope` と一致するか、今回用意した worktrees 以外が無いことを確認する。出所が違う場合は削除も上書きもしない。従来の `penelope/` は使わない。
@@ -89,15 +89,17 @@ ssh -o BatchMode=yes -o ConnectTimeout=10 augusta.fraction.lan 'ls -la "/Users/y
 devbox の STATE.md に名前・ホスト・相手の絶対パス・ブランチ・base を先に記録する。次の SHA は例なので上で得た完全 SHA に替える。既存の worktree はリポジトリ・ブランチ・履歴が一致すれば作り直さない。
 
 ```bash
-ssh -o BatchMode=yes -o ConnectTimeout=10 augusta.fraction.lan '/Users/yuanying/bin/herdr-task-worktree --repo "/Users/yuanying/src/github.com/yuanying/penelope" --path "/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/worktrees/apple-ui" --branch apple-ui --base 0123456789abcdef0123456789abcdef01234567'
+ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 augusta.fraction.lan '/Users/yuanying/bin/herdr-task-worktree --repo "/Users/yuanying/src/github.com/yuanying/penelope" --path "/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/worktrees/apple-ui" --branch apple-ui --base 0123456789abcdef0123456789abcdef01234567'
 ```
 
 ### 起動・委譲・回収
 
-devbox の `notes/workers/work-apple-ui.md` に担当・相手のパス・完了条件を記す。TASK.md と指示ファイルに相手に送れない情報を入れない。ほかの notes が必要なら、必要な内容だけ指示に含める。事前許可された backend.sh は以下のように単独で起動し、返った session / block の完全 ID を控える。起動モデルは通常どおり devbox で選ぶ。必要なら `--role` を `--host` より先に置く。
+devbox の `notes/workers/work-apple-ui.md` に担当・相手のパス・完了条件を記す。TASK.md と指示ファイルに相手に送れない情報を入れない。AGENTS.md のパスを読み替えても、相手にあるのは下記の写しだけ。ほかの notes やタスク専用スキル（penelope-dev など）は送られないので、必要な内容だけ指示ファイルに含める。事前許可された backend.sh は以下のように単独で起動し、返った session / block の完全 ID を控える。起動モデルは通常どおり devbox で選ぶ。必要なら `--role` を `--host` より先に置く。
+
+以下は **poteto-mode が有効な Penelope** の例。[連携規則](../harness/poteto-mode.md)に従い、起動ごとに agent・モデル・thinking を明示する。相手に poteto-mode があることを確認し、再開時も kickoff の 1 行目には相手の絶対パスを使う。補助席が必要なら worker は自分の block で coordinator に頼み、coordinator が devbox で立てる。無効なタスクなら poteto-mode 用の 3 引数と kickoff の 1 行目を省く。
 
 ```bash
-/home/yuanying/.agents/skills/herdr-tasks/scripts/backend.sh spawn /home/yuanying/.local/state/herdr-tasks/penelope work-apple-ui /Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/worktrees/apple-ui --host augusta.fraction.lan
+/home/yuanying/.agents/skills/herdr-tasks/scripts/backend.sh spawn /home/yuanying/.local/state/herdr-tasks/penelope work-apple-ui /Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/worktrees/apple-ui --host augusta.fraction.lan --agent pi --model openai/gpt-6.3-astra --thinking high
 /home/yuanying/.agents/skills/herdr-tasks/scripts/backend.sh state /home/yuanying/.local/state/herdr-tasks/penelope work-apple-ui
 /home/yuanying/.agents/skills/herdr-tasks/scripts/backend.sh read /home/yuanying/.local/state/herdr-tasks/penelope work-apple-ui
 ```
@@ -105,22 +107,24 @@ devbox の `notes/workers/work-apple-ui.md` に担当・相手のパス・完了
 起動確認が取れ、idle / done なら指示を送る。blocked なら画面を読み、通常の[ダイアログの規則](../coordinator.md#worker-のダイアログに答える)に従って `answer` する。保護を解除しない。
 
 ```bash
-/home/yuanying/.agents/skills/herdr-tasks/scripts/backend.sh prompt /home/yuanying/.local/state/herdr-tasks/penelope work-apple-ui '/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/skill/worker.md → /Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/notes/workers/work-apple-ui.md → /Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/TASK.md を読み、担当のテスト、push、PR 作成まで進めて自分の block に報告してください。'
+/home/yuanying/.agents/skills/herdr-tasks/scripts/backend.sh prompt /home/yuanying/.local/state/herdr-tasks/penelope work-apple-ui 'Read /Users/yuanying/.agents/skills/poteto-mode/worker.md before anything else.
+/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/skill/worker.md → /Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/notes/workers/work-apple-ui.md → /Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/TASK.md を読み、担当のテスト、push、PR 作成まで進めて自分の block に報告してください。'
 /home/yuanying/.agents/skills/herdr-tasks/scripts/backend.sh wait /home/yuanying/.local/state/herdr-tasks/penelope work-apple-ui
 /home/yuanying/.agents/skills/herdr-tasks/scripts/backend.sh read /home/yuanying/.local/state/herdr-tasks/penelope work-apple-ui
 ```
 
 - spawn / relaunch / prompt の直前に TASK.md、担当の指示、入口、skill 内の worker 手順書と poteto-mode 連携規則を送り直す。転送できなければ起動・入力しない。指示変更は devbox の正本に書いてから prompt で読み直させる。相手に稼働枠は作らない。
 - 着弾は相手の `sessions/<run>/<worker>/` の JSONL で確認する。着弾不明なら再送せず、画面と成果を確認し、遅れて記録された場合だけ `ack` で保留を解除する。
-- worker は Mac から push して PR を作り、報告を自分の block に出す。受領後に wait をバックグラウンドで実行し、read で拾う。coordinator は相手の Git 差分・テストと PR を自分で検証する。記録はサンドボックス内から新しい回収先へ取り、直接指示は正本へ反映する。
+- worker は Mac から push して PR を作り、報告を自分の block に出す。受領後に wait をバックグラウンドで実行し、read で拾う。記録はサンドボックス内から新しい回収先へ取り、直接指示は正本へ反映する。
+- worker にテスト出力を `notes/<worker>/` に残させ、coordinator は Git 差分・回収した出力・PR の CI を確認する。**SSH で再実行するコマンドは Mac 上でサンドボックスなしに動く。** devbox のサンドボックス内から SSH を実行しても同じ。自分で再実行するのは差分を読んだ後に限る。
 
 ```bash
-scp -o BatchMode=yes -o ConnectTimeout=10 -r 'augusta.fraction.lan:/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/notes/work-apple-ui' '/home/yuanying/.local/state/herdr-tasks/penelope/notes/apple-ui-result'
+scp -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -r 'augusta.fraction.lan:/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/notes/work-apple-ui' '/home/yuanying/.local/state/herdr-tasks/penelope/notes/apple-ui-result'
 ```
 
 ### 通信断と再開
 
-`inspect` は接続なしでホスト・session・block・保留を示す。接続不能、一覧取得失敗、session 消失は停止の証拠ではない。wait は間隔を空けて再照合し、失敗が続けば不明で終わる。Mac の復帰後に state / read で再確認する。session が戻らなければ運用者に旧プロセスと Git の確認を頼み、停止確認までは別名でも別ホストでも起動しない。起動応答が不明なら予約を残し、再試行しない。ID だけ記録できたときは read と明示的な close-worker が使える。
+`inspect` は接続なしでホスト・session・block・保留を示す。接続不能、一覧取得失敗、session 消失は停止の証拠ではない。wait は間隔を空けて再照合し、失敗が続けば不明で終わる。Mac の復帰後に state / read で再確認する。session が戻らなければ運用者に旧プロセスと Git の確認を頼み、停止確認までは別名でも別ホストでも起動しない。起動応答が不明なら予約を残し、再試行しない。session と block の両 ID だけ記録できたときは read と明示的な close-worker が使える。
 
 未完で、記録した session が残り state が stopped なら、残存プロセスがないことと worktree を確認し、次を一度だけ実行する。ホストは指定し直せない。同じ session の新しい block に同じ会話を戻す。新 ID を記録し、未完の作業だけを指示する。
 
@@ -130,19 +134,19 @@ scp -o BatchMode=yes -o ConnectTimeout=10 -r 'augusta.fraction.lan:/Users/yuanyi
 
 ### 片付け
 
-回収・検証後、root があるうちに閉じる。ほかの block があれば session は残す。stop は別ホストの一覧を表示するだけで devbox の session しか消さない。retire 前には別ホストも含めて運用者が停止を確認する。
+回収・検証後、root があるうちに閉じる。**`close-worker` の終了 0 が worker の停止確認**。ほかの block があって session を残す場合（`blocks remain`）も含め、`inspect` / `stop` の一覧に `closed` が付く。session も消えた後の `state` は不明になる。stop は別ホストの一覧を表示するだけで devbox の session しか消さない。retire 前には別ホストも含めて運用者が停止を確認する。
 
 ```bash
 /home/yuanying/.agents/skills/herdr-tasks/scripts/backend.sh close-worker /home/yuanying/.local/state/herdr-tasks/penelope work-apple-ui
-ssh -o BatchMode=yes -o ConnectTimeout=10 augusta.fraction.lan '/Users/yuanying/bin/herdr-task-worktree remove --path "/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/worktrees/apple-ui"'
-ssh -o BatchMode=yes -o ConnectTimeout=10 augusta.fraction.lan 'ls -la "/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie" "/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/worktrees"'
-ssh -o BatchMode=yes -o ConnectTimeout=10 augusta.fraction.lan 'cat "/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/.origin"'
+ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 augusta.fraction.lan '/Users/yuanying/bin/herdr-task-worktree remove --path "/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/worktrees/apple-ui"'
+ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 augusta.fraction.lan 'ls -la "/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie" "/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/worktrees"'
+ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 augusta.fraction.lan 'cat "/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie/.origin"'
 ```
 
 未コミット・未追跡の変更があれば削除せずユーザーに確認する。ブランチは残す。同じタスクの全 worker が片付き、出所、回収済みの記録、会話ログの削除可否、ほかに残す物がないことを確認してから、この写しだけを削除する。
 
 ```bash
-ssh -o BatchMode=yes -o ConnectTimeout=10 augusta.fraction.lan 'rm -r "/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie"'
+ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 augusta.fraction.lan 'rm -r "/Users/yuanying/.local/state/herdr-tasks/penelope-from-boucherie"'
 ```
 
 ## agy の単発レビュー

@@ -9,7 +9,7 @@
 
 - このホストの `skill/worker.md`、`notes/workers/<worker 名>.md`、`TASK.md` を読む。名前が不明なら指示の worktree と cwd を照合する。写しは送信のたびに上書きされる。
 - 変更は担当 worktree、記録はタスク直下の `notes/<worker 名>/` に限る。ユーザーが block に直接書いた指示だけ、着手前に日付と原文をそこへ残し、再開時に読む。末尾に `herdr-tasks delivery:` の行がある coordinator の指示は写さない。指示ファイルの写しには追記しない。
-- このホストの認証で push・PR 作成を行う。完了・相談・直接指示は自分の block に出し、記録の場所も示す。coordinator が wait / read で拾う。`backend.sh` は使わない。
+- テストの出力を `notes/<worker 名>/` に残す。このホストの認証で push・PR 作成を行う。補助席は自分の block で coordinator に頼む。完了・相談・直接指示は自分の block に出し、記録の場所も示す。coordinator が wait / read で拾う。`backend.sh` は使わない。
 
 ## 担当範囲
 
@@ -126,7 +126,7 @@ coordinator 側にも完了待ちの規定がある（→ `coordinator.md` 手�
 - **テスト** — 実行したコマンドとその結果
 - **未解決・申し送り** — 残った課題、担当範囲外で気づいた点
 
-coordinator は `git log` / `git diff` と **テストの再実行** で報告を検証する。
+coordinator は `git log` / `git diff` と **テストの再実行**（別ホストではテスト出力と PR の CI の確認）で報告を検証する。
 未確認のことを「通った」と書かない。通っていないなら通っていないと書く。
 
 **報告したら、その場に留まる。** 新しい作業を始めない。担当範囲を自分で広げない。
