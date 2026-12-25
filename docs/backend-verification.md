@@ -8,6 +8,16 @@
 - coordinator が隔離 Rex 1.0.1 / rev 31 の専用ソケットで `server.version/status`、`new` の完全 ID、`process.child/foreground` と `last_exit=null`、素の Bash で `program_status.records=[]`、`send` / `send-key` / `capture` を実測した。素の Bash では `REX_BLOCK` があり `REX_SERVER` は空だった。このため Unix ソケットの明示と呼び出し元 block の所属照合を実装した。
 - worker の実機実行はツール単位のサンドボックス外許可が下りず、実行していない（通常 HOME の `pi --help` でも既存 trust ロックへの書き込みが拒否された）。実 pi の OSC レコードと前景の照合、ブラケットペーストと JSONL 受領、実 worker / supervisorは未検証。devbox、外部ホスト、既存設定・セッション・認証は対象外。以下は改めて承認された場合の再現手順。
 
+## 別ホストの worker の手動検証（2026-12-25）
+
+devbox から `rex --autostart=false -S ssh://augusta.fraction.lan` を直接使用。Mac の既定サーバー（Rex 1.0.1 / API rev 31）に検証用 session を作成した。以下は **backend.sh 経由ではない**。
+
+- `--interactive` で pi 1.10.0 を起動。子と前景は bash から node（argv0 は pi）に変わっても同じ PID 90687。idle → 入力 → Mac の JSONL に user メッセージ → done、画面に openai/gpt-6.3-astra の応答を確認した。会話の保存先は再開報告にもあった。
+- `--shell=none` と pi の絶対パスでは node が見つからず終了した。残った block の process は `{"last_exit":{"exit_code":127,"error":"exit status 127"},"home":"/Users/yuanying"}`。child と foreground はキー自体が無い。claude-bridge の応答は未確認。
+- `rex cp` の往復は成功したが、転送に一時 block を使う。起動前の写しには使わない。`/quit` で動作中の pi の block は消え、空の session は残った。
+- 接続拒否・到達不能は終了 4、応答するサーバーの存在しない block は 3。稼働中にも一度、接続が 10 秒でタイムアウトした。スリープそのものは試していない。
+- 検証用 session とディレクトリを削除後、開始時と同じ二つの session ID と検証用ディレクトリの不在を確認した。worktree からの push や backend.sh での再起動・復旧はこの検証に含まない。
+
 ## 役ごとの起動記録と再起動後の受領（2026-12-25）
 
 Linux、Rex 1.0.1 / API revision 31。専用 HOME、Unix ソケット、state-dir、空の設定、復元ありの専用サーバーを使った。認証を引き継がず、接続先を localhost の閉じたポートにしたダミー provider を使用した。既定サーバーは操作していない。検証スクリプトから、隔離 console、次に記録した root の完全 ID を `REX_BLOCK` に指定して操作した。初回の検証では root の会話の手動再開は試していない。

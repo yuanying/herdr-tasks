@@ -1,7 +1,7 @@
 # 0013. 端末のバックエンドを Rex に限定する
 
 - Date: 2026-12-22
-- Status: Accepted
+- Status: Accepted（別ホストの worker については [ADR-0016](0016-remote-worker-host.md) を適用する）
 
 ## Context
 
@@ -36,6 +36,7 @@ herdr-tasks は herdr と Rex の両方でタスクを起動できるように�
 
 ## Related ADRs
 
+- Related: [ADR-0016 別ホストの worker を手元の稼働枠から個別に管理する](0016-remote-worker-host.md) — 同じ session にまとめるのは同じホストの役。
 - Related: [ADR-0001 herdr-tasks スキルのアーキテクチャ](0001-herdr-tasks-skill-architecture.md) — 旧構成からの変更。
 - Related: [ADR-0002 1 タスクを 1 workspace とし、作業リポジトリを tab にまとめる](0002-task-workspace-with-repository-tabs.md) — 1 タスクに集約する方針を維持し、workspace と tab を Rex の session と window に変更する。
 - Related: [ADR-0003 coordinator の会話文脈が失われても再開できる状態をタスクディレクトリに残す](0003-coordinator-session-recovery.md) — 再開時の端末照合は Rex に限定する。

@@ -256,7 +256,7 @@ ghq list --full-path
 必ず worktree window と worker を作る。対象リポジトリへ `cd` して自分で書いてはならない。
 分けるのは作業単位であり、単位ごとに 1 PR・1 worker である（→ ADR 0004）。
 
-worker はすべて coordinator と同じ session に作る。
+worker は原則 coordinator と同じ session に作る。別ホストを使う場合は作業単位ごとに指定する。
 
 実行順序は **既定を並列** とし、TASK.md に依存関係がある部分だけ直列にする。
 依存先の作業が完了し、自分の検証が通ってから依存元の worker を起動する。
@@ -280,7 +280,9 @@ TASK.md に書き足す。それが並列化できる範囲を最大化する。
 1 PR = 1 ブランチ = 1 worktree = 1 window = 1 worker = 1 指示ファイル
 ```
 
-作業単位ごとに worktree を作り、その cwd でタスクの session に worker を追加する。
+[別ホストの worker](docs/backends.md#別ホストの-worker) は、以下のローカルの作成・起動・片付け手順をリンク先に読み替える。ホストと相手の絶対パスを状態表・指示ファイルに記録し、最初の prompt でも相手のパスを使う。報告は block にだけ出るので wait / read で拾い、相手の worktree で検証する。
+
+同じホストなら作業単位ごとに worktree を作り、その cwd でタスクの session に worker を追加する。
 
 **worker を使い回さない。** 1 つの worker に別件を積むと、コンテキストが膨れ（実測で
 575k トークン / 57% に達した）、名前が実体からずれ、指示ファイルが「どれが現在の担当か
