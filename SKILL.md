@@ -10,7 +10,7 @@ description: >-
 
 # herdr-tasks
 
-タスクを受け取ったら、Rex 上に **1 タスク = 1 session** の専用 session を作り、
+タスクを受け取ったら、Rex 上に原則 **1 タスク = 1 session** の専用 session を作り、
 root window に常駐する **coordinator** にタスク完遂までの責任を持たせる。作業対象ごとに
 同じ session 内へリポジトリ別の worktree window を作って **worker** を立て、
 coordinator がそれらを取りまとめる。
@@ -26,11 +26,11 @@ Rex 上で pi を起動する。[Rex の運用](docs/backends.md)を参照。
 |---|---|---|
 | 呼び出し元 | 現在の block | タスク仕様書を書き、coordinator を起動し、起動報告をして手を引く |
 | coordinator | タスク専用 session の root window（cwd はタスクディレクトリ） | タスク完遂までの責任。worker の起動・監視・検証・取りまとめ |
-| worker | 同じ session 内の作業単位ごとの worktree window | その作業単位の実装・テスト・コミット |
+| worker | 作業単位ごとの worktree window | その作業単位の実装・テスト・コミット |
 
 - **coordinator は実装しない。** 呼び出し元のリポジトリが対象に含まれていても、対象が 1 つでも、
   必ず対象リポジトリの worktree window と worker を作る（→ ADR 0005）。
-- 対象が複数の場合も session は増やさず、同じタスク session にリポジトリ別 window を追加する。
+- 同じホストならタスク session に window を追加する。[別ホストの worker](docs/backends.md#別ホストの-worker) は coordinator が相手に専用 session を作る。
 - coordinator と worker は別プロセスであり、会話文脈は引き継がれない。渡せるのは **ファイルのパス** だけである。
 - **手順書へ戻る道はタスクディレクトリの `AGENTS.md` / `CLAUDE.md` が持つ。** 会話文脈を失った
   agent が、次のセッションの開始時にそれを読んで自分で手順書へ戻る（→ ADR 0005）。
@@ -188,7 +188,7 @@ ghq list --full-path
 - coordinator の agent 名（`"$B" read "$TASK_DIR" <名前>` または Rex UI から確認）
 - タスクディレクトリのパス
 - 対象リポジトリ（判明している分）
-- すべての worker が同じ session のリポジトリ別 window に作られる旨
+- worker の配置（同じ session の window、別ホスト指定ならそのホストの専用 session）
 
 以降の進捗は coordinator が持つ。呼び出し元はこのタスクを監視しない。
 

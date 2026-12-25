@@ -81,4 +81,5 @@ agent 側の記憶に依存せず、毎セッション自動で手順書へ戻�
 
 ## Related ADRs
 
+- Related: [ADR-0016 別ホストの worker を手元の稼働枠から個別に管理する](0016-remote-worker-host.md) — 別ホストの入口は coordinator が送る写しとする。
 - Related: [ADR-0013 端末のバックエンドを Rex に限定する](0013-rex-only.md) — 役割と cwd は維持し、端末は Rex に限定する。

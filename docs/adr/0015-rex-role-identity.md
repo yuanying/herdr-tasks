@@ -1,7 +1,7 @@
 # 0015. 役の生存を Rex と稼働枠だけで判定する
 
 - Date: 2026-12-25
-- Status: Accepted
+- Status: Accepted（別ホストの worker については [ADR-0016](0016-remote-worker-host.md) を適用する）
 
 ## Context
 
@@ -24,6 +24,7 @@ Rex の再起動後、同じ session と block（端末）が戻っても、前�
 
 ## Related ADRs
 
+- Related: [ADR-0016 別ホストの worker を手元の稼働枠から個別に管理する](0016-remote-worker-host.md) — 別ホスト指定時は呼び出し元と対象をそれぞれの接続先で照合する。
 - Related: [ADR-0006 全タスクを束ねる supervisor を置き、STATE.md に状態行を持たせる](0006-supervisor-across-tasks.md)
 - Related: [ADR-0008 停止したタスクを別のターミナルバックエンドで復旧する](0008-recover-tasks-between-terminal-backends.md)
 - Related: [ADR-0011 Rex の poteto-mode 補助席をタスクの稼働枠で管理する](0011-manage-poteto-seats-in-rex.md)

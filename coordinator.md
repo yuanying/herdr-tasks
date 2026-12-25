@@ -61,7 +61,7 @@ ls worktrees/ 2>/dev/null
 `STATE.md` の 1 行目に状態行（→ 手順 3「状態行」）が無い場合も同じである。
 突き合わせの結果を反映するときに、1 行目へ状態行を入れる。
 
-`worktrees/` に実体があれば、それぞれで branch と作業状態を確認する。
+`worktrees/` に実体があれば、それぞれで branch と作業状態を確認する。[別ホストの worker](docs/backends.md#別ホストの-worker) は以下の再開判定でも相手の worktree を調べる。手元に無いことや接続できないことを「未着手」としない。
 
 ```bash
 git -C worktrees/<ブランチ名> status -sb
@@ -256,7 +256,7 @@ ghq list --full-path
 必ず worktree window と worker を作る。対象リポジトリへ `cd` して自分で書いてはならない。
 分けるのは作業単位であり、単位ごとに 1 PR・1 worker である（→ ADR 0004）。
 
-worker はすべて coordinator と同じ session に作る。
+worker は原則 coordinator と同じ session に作る。別ホストを使う場合は作業単位ごとに指定する。
 
 実行順序は **既定を並列** とし、TASK.md に依存関係がある部分だけ直列にする。
 依存先の作業が完了し、自分の検証が通ってから依存元の worker を起動する。
@@ -280,7 +280,9 @@ TASK.md に書き足す。それが並列化できる範囲を最大化する。
 1 PR = 1 ブランチ = 1 worktree = 1 window = 1 worker = 1 指示ファイル
 ```
 
-作業単位ごとに worktree を作り、その cwd でタスクの session に worker を追加する。
+[別ホストの worker](docs/backends.md#別ホストの-worker) は、以下のローカルの作成・起動・片付け手順をリンク先に読み替える。ホストと相手の絶対パスを状態表・指示ファイルに記録し、最初の prompt でも相手のパスを使う。報告は block にだけ出るので wait / read で拾い、相手の差分、worker が残したテスト出力と PR の CI を確認する。SSH での再実行は相手のサンドボックス外なので、差分を読んだ後に限る。
+
+同じホストなら作業単位ごとに worktree を作り、その cwd でタスクの session に worker を追加する。
 
 **worker を使い回さない。** 1 つの worker に別件を積むと、コンテキストが膨れ（実測で
 575k トークン / 57% に達した）、名前が実体からずれ、指示ファイルが「どれが現在の担当か
@@ -473,7 +475,7 @@ worker の完了報告は受け取るが、**成果の真偽は自分で確か�
 - `git -C <worktree> diff <base コミット>...HEAD --stat` と本文で、変更が担当範囲に収まっているか
   確認する。base は `STATE.md` に記録した SHA を使う。
 - `git -C <worktree> status --short` で未コミットの変更が残っていないか確認する。
-- TASK.md の完了条件のテストコマンドを **自分で実行** して通ることを確認する。
+- 同じホストなら TASK.md の完了条件のテストコマンドを **自分で実行** して通ることを確認する。[別ホストの worker](docs/backends.md#別ホストの-worker) は差分・回収したテスト出力・PR の CI を確認し、SSH での再実行は差分を読んだ後に限る。
 - ブランチが push され、default ブランチに対する PR が出ていることを確認する。
   worker の報告にある PR の URL を実際に開いて、内容が担当範囲と一致するか確かめる。
 

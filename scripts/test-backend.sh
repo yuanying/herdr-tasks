@@ -19,7 +19,33 @@ export NEW_SERVER=unix:///tmp/test-rex.sock
 cat >"$d/bin/rex" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "$1 $2 $3" == "--autostart=false -S $NEW_SERVER" ]] || exit 90
+if [[ "$3" == ssh://mac.test ]]; then
+  FIXTURE="$FIXTURE/mac"
+  SESSION=session:00000000-0000-7000-8000-000000000011
+  WORKER=block:00000000-0000-7000-8000-000000000012
+  # A devbox pi executable does not exist on the Mac.
+  if [[ "$4" == new || "$4" == run ]]; then
+    [[ " $* " != *" ${FIXTURE%/*}/bin/pi "* ]] || exit 127
+  fi
+  unset REPLACEMENT
+  if [[ -e "$FIXTURE/transient" ]]; then rm "$FIXTURE/transient"; exit 4; fi
+  if [[ "$4" == new ]]; then
+    printf '%s\n' "${*: -1}" >"$FIXTURE/session-dir"
+    ROOT=$WORKER
+  else
+    touch "$FIXTURE/no-root"
+  fi
+  if [[ "$4 $5" == 'block ls' ]]; then
+    [[ ! -e "$FIXTURE/unreachable" ]] || exit 4
+    if [[ "$6" != -A ]]; then [[ "$7" == "$SESSION" && ! -e "$FIXTURE/stopped" ]] || exit 3; fi
+    if [[ ! -e "$FIXTURE/closed" && ! -e "$FIXTURE/absent" ]]; then echo "$WORKER"; fi
+    if [[ -e "$FIXTURE/extra" ]]; then echo "$CONSOLE"; fi
+    exit 0
+  fi
+  if [[ "$4" == run ]]; then rm -f "$FIXTURE/absent"; fi
+else
+  [[ "$1 $2 $3" == "--autostart=false -S $NEW_SERVER" ]] || exit 90
+fi
 shift 3
 [[ ! -e "$FIXTURE/unreachable" ]] || exit 4
 case "$1 $2" in
@@ -27,7 +53,10 @@ case "$1 $2" in
     if [[ "$3" == -s ]]; then
       [[ "$4" == "$SESSION" ]] || exit 92
       jq -e --arg block "${DEST:-$WORKER}" '.block_id == $block' <<<"$6" >/dev/null
-      if [[ "$5" == block.close ]]; then touch "$FIXTURE/closed"; exit; fi
+      if [[ "$5" == block.close ]]; then
+        [[ -n "${KEEP_BLOCK:-}" ]] || touch "$FIXTURE/closed"
+        exit 0
+      fi
       [[ "$5" == com.superlogical.terminal.write ]] || exit 92
       jq -c '.args' <<<"$6" >>"$FIXTURE/writes"
       rm -f "$FIXTURE/dialog"
@@ -132,7 +161,16 @@ case "$1 $2" in
 esac
 EOF
 printf '#!/bin/sh\nexit 99\n' >"$d/bin/pi"
-chmod +x "$d/bin/rex" "$d/bin/pi"
+cat >"$d/bin/ssh" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+while [[ "$1" == -o ]]; do shift 2; done
+[[ "$1" == mac.test && ! -e "$FIXTURE/mac/offline" ]] || exit 255
+shift
+HOME="$FIXTURE/mac" bash -c "$*"
+EOF
+printf '#!/bin/sh\nexit 0\n' >"$d/bin/sleep"
+chmod +x "$d/bin/sleep" "$d/bin/rex" "$d/bin/pi" "$d/bin/ssh"
 
 reject() {
   if "$@" >"$d/rejected" 2>&1; then
@@ -334,9 +372,13 @@ reject bash "$backend" prompt "$t" "$seat" 'first'
 rm "$d/lost"
 reject bash "$backend" ack "$t" "$seat"
 grep -Fq 'no confirmed pi receipt' "$d/rejected"
-tail -1 "$d/writes" | jq '{type:"message",message:{role:"user",content:.data[6:-7]}}' >"$(<"$d/session-dir")/late.jsonl"
+tail -1 "$d/writes" | jq -c '{type:"message",message:{role:"user",content:.data[6:-7]}}' >"$(<"$d/session-dir")/late.jsonl"
 bash "$backend" ack "$t" "$seat"
 bash "$backend" prompt "$t" "$seat" 'next'
+
+# An unfinished later JSONL must not hide a receipt already recorded by pi.
+printf '{"type":' >"$(<"$d/session-dir")/unfinished.jsonl"
+bash "$backend" prompt "$t" "$seat" 'receipt before incomplete file'
 
 # Only the root may close this seat, and closing does not free its reservation.
 REX_BLOCK="$WORKER" reject bash "$backend" close-worker "$t" "$seat"
@@ -427,7 +469,7 @@ TEST_PID=777 reject bash "$backend" prompt "$t" work-test 'different child'
 PROCESS='{"child":{"pid":123},"foreground":null}' reject bash "$backend" state "$t" work-test
 PROCESS='{"last_exit":"unknown"}' reject bash "$backend" relaunch "$t" work-test
 # An exit without a remaining foreground is positive evidence of stop.
-[[ $(PROCESS='{"child":null,"foreground":null,"last_exit":{"code":0}}' bash "$backend" state "$t" work-test) == stopped ]]
+[[ $(PROCESS='{"last_exit":{"exit_code":127,"error":"exit status 127"},"home":"/Users/yuanying"}' bash "$backend" state "$t" work-test) == stopped ]]
 rm "$d/restarted"
 # An identical foreground PID on a replacement server must not receive input.
 reject bash "$backend" prompt "$t" work-test 'different instance'
@@ -487,4 +529,82 @@ reject bash "$backend" prompt "$t" work-race 'unconfirmed start'
 bash "$backend" read "$t" work-race
 bash "$backend" close-worker "$t" work-race
 [[ -e "$d/closed" ]]
+# A remote worktree may predate the copy, but unrelated task files must survive.
+t="$d/app#1"
+m="$d/mac"
+remote="$m/.local/state/herdr-tasks/app#1-from-$(hostname)"
+cwd="$remote/worktrees/apple"
+mkdir -p "$cwd" "$t/notes/workers"
+echo original >"$remote/TASK.md"
+echo task >"$t/TASK.md"
+echo initial >"$t/notes/workers/work-apple.md"
+bash "$backend" claim "$t" --verified-stopped
+bash "$backend" start "$t" coord-app
+reject bash "$backend" spawn "$t" work-apple "$cwd" --host mac.test
+[[ $(<"$remote/TASK.md") == original && ! -e "$m/new" ]]
+rm "$remote/TASK.md"
+
+# The local root controls the remote block and receives confirmation from the Mac log.
+echo "$cwd" >"$m/cwd"
+bash "$backend" spawn "$t" work-apple "$cwd" --host mac.test
+# A transient connection failure must not finish the coordinator's wait.
+touch "$m/transient"
+[[ $(bash "$backend" wait "$t" work-apple) == idle ]]
+echo updated >"$t/notes/workers/work-apple.md"
+bash "$backend" prompt "$t" work-apple 'new instructions'
+[[ $(<"$remote/notes/workers/work-apple.md") == updated ]]
+jq -e '.data | contains("new instructions")' "$m/writes" >/dev/null
+
+# No write if the latest instructions could not be delivered.
+touch "$m/offline"
+rc=0
+bash "$backend" prompt "$t" work-apple 'stale' >"$d/rejected" 2>&1 || rc=$?
+[[ "$rc" == 1 ]]
+grep -Fq 'no input sent' "$d/rejected"
+[[ $(wc -l <"$m/writes") == 1 ]]
+rm "$m/offline"
+# A directory claimed by another coordinator must not be overwritten.
+cp "$remote/.origin" "$m/origin"
+echo other >"$remote/.origin"
+echo replacement >"$t/notes/workers/work-apple.md"
+reject bash "$backend" prompt "$t" work-apple 'wrong origin'
+[[ $(<"$remote/notes/workers/work-apple.md") == updated ]]
+mv "$m/origin" "$remote/.origin"
+# Never write through a copied file that now points outside the task.
+echo private >"$m/private"
+ln -sf "$m/private" "$remote/TASK.md"
+reject bash "$backend" prompt "$t" work-apple 'unsafe copy'
+[[ $(<"$m/private") == private ]]
+rm "$remote/TASK.md"
+
+# Neither an unreachable server nor a vanished session authorizes a replacement.
+touch "$m/unreachable"
+reject bash "$backend" state "$t" work-apple
+reject bash "$backend" relaunch "$t" work-apple
+rm "$m/unreachable"
+touch "$m/stopped" "$m/absent"
+reject bash "$backend" relaunch "$t" work-apple
+rm "$m/stopped"
+# A missing block in a surviving session can continue the same conversation.
+# Relaunch refreshes instructions before the worker resumes.
+echo resumed >"$t/notes/workers/work-apple.md"
+bash "$backend" relaunch "$t" work-apple
+[[ $(<"$remote/notes/workers/work-apple.md") == resumed ]]
+[[ $(bash "$backend" wait "$t" work-apple) == idle ]]
+
+# A successful close reply is not proof of closure while the worker is still listed.
+KEEP_BLOCK=1 reject bash "$backend" close-worker "$t" work-apple
+[[ $(bash "$backend" inspect "$t") != *" closed"* ]]
+
+# Close only the worker, not a session that acquired another block.
+touch "$m/extra"
+bash "$backend" close-worker "$t" work-apple
+[[ -e "$m/closed" && ! -e "$m/stopped" ]]
+rm "$m/extra" "$m/closed"
+# Failed launch confirmation still permits inspection and cleanup of an empty session.
+cp "$t/notes/workers/work-apple.md" "$t/notes/workers/work-race.md"
+PROCESS='{"last_exit":{"exit_code":127}}' reject bash "$backend" spawn "$t" work-race "$cwd" --host mac.test
+bash "$backend" read "$t" work-race
+bash "$backend" close-worker "$t" work-race
+[[ -e "$m/stopped" && ! -e "$d/stopped" ]]
 printf '%s\n' 'backend tests passed'
