@@ -25,7 +25,13 @@ boucherie の coordinator が `ba923ec` の `backend.sh` から augusta.fraction
 - `spawn --host` は約 2.3 秒で成功。手動検証で未確認だった claude-bridge/claude-opus-5-5 が応答した。`state` で idle、`prompt` で受領、`wait` で done、`read` で報告を確認した。
 - 検証用 worker の記録上のホストを一時的に到達不能な 192.0.2.1 に替えた。`state`、`relaunch`、`prompt` は失敗し、`wait` は約 52 秒後に停止ではなく不明で終了した。実際の切断や Mac のスリープは試していない。
 - ホストを戻すと done。稼働中の `relaunch` は拒否された。`/quit` 後の stopped からは同じ session の別 block に再起動できた。再度受領を確認し、前の指示で作ったファイル名を尋ねると、`second.txt` に `first.txt` と記録した。成果は `scp` で回収した。
-- `close-worker` 後は検証前と同じ二つの session ID に戻った。消えた session の `state` は不明。Mac からの push と `answer` は未検証。
+- `close-worker` 後は検証前と同じ二つの session ID に戻った。消えた session の `state` は不明。
+
+続いて `11ee048` の `backend.sh` で同じ Mac に openai/gpt-6.3-astra を起動し、`spawn --host` → `prompt` → `wait` → `read` が成功した。到達不能時の挙動と `relaunch` は上の `ba923ec` でのみ確認した。
+
+- Mac の worker がサンドボックス内で worktree に空コミット `64e8f09` を作り、許可ダイアログなしで `git push origin verify-remote-worker-host` に成功した。`git ls-remote` の結果は HEAD と一致し、devbox からもリモートの同じコミットを確認した。Mac からの `gh pr create` は試していない。
+- `/bin/echo answer-test` のサンドボックス外実行を求めさせ、`wait` で blocked を確認。`answer` で「許可しない」を選ぶと、コマンドは実行されず、worker は再試行せず done になった。「今回だけ外で実行」は試していない。
+- `close-worker` 後、`inspect` に `closed` が付き、検証前と同じ二つの session ID に戻った。検証用ブランチをリモートと Mac の両方から削除し、Mac の worktree と `remote-worker-host-from-boucherie/` も削除した。
 
 ## 役ごとの起動記録と再起動後の受領（2026-12-25）
 
