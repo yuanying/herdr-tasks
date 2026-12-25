@@ -171,6 +171,7 @@ block_present() {
     1) return 0 ;;
     0) blocks="$(session_blocks -A)" || exit 1
        if [[ -n "$host" ]]; then
+         # The session may have disappeared between the two block listings.
          [[ $(session_present) == true ]] || fail 'remote session unknown; not evidence of stop'
        else
          grep -Fxq -- "$REX_BLOCK" <<<"$blocks" || fail 'block membership uncertain'
@@ -290,7 +291,7 @@ configure_root() {
 remote() {
   local line
   line="$(jq -nr --args '$ARGS.positional | @sh' -- "$@")" || return 1
-  ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "$line"
+  ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$host" "$line"
 }
 
 sync_worker() (
@@ -359,9 +360,11 @@ new_session() {
   local created
   created="$(rex new --json "$name" --cwd "$cwd" "${command[@]}")" ||
     fail 'session creation unconfirmed; inspect the original server before recovery'
-  session="$(jq -er '.session_id' <<<"$created")"
-  block="$(jq -er '.initial_windows[0].block_ids | select(length == 1) | .[0]' <<<"$created")"
+  session="$(jq -er '.session_id' <<<"$created")" && valid_id session "$session" ||
+    fail 'session ID unknown; inspect the original server, do not retry'
   printf '%s\n' "$session" >"$1"
+  block="$(jq -er '.initial_windows[0].block_ids | select(length == 1) | .[0]' <<<"$created")" &&
+    valid_id block "$block" || fail "initial block unknown; inspect $session, do not retry"
   record_launch
 }
 
@@ -453,10 +456,11 @@ confirm_prompt() {
 }
 
 remote_info() {
-  local id=unrecorded
+  local id=unrecorded closed=''
   [[ -f "$1/host" ]] || return 0
   [[ ! -s "$1/session" ]] || id="$(<"$1/session")"
-  printf '  %s host=%s session=%s\n' "${1##*/}" "$(<"$1/host")" "$id"
+  [[ ! -f "$1/closed" ]] || closed=' closed'
+  printf '  %s host=%s session=%s%s\n' "${1##*/}" "$(<"$1/host")" "$id" "$closed"
 }
 
 close_worker() {
@@ -586,7 +590,7 @@ case "$op" in
     # Consume the old block ID before requesting a new one. A lost reply must
     # leave the role unaddressable rather than invite a second launch.
     archive="$(mktemp -d "$role/previous.XXXXXXXX")"
-    for item in block launch launched pending; do
+    for item in block launch launched pending closed; do
       if [[ -e "$role/$item" ]]; then mv -- "$role/$item" "$archive/"; fi
     done
     run_worker
@@ -631,7 +635,6 @@ case "$op" in
     [[ ! -e "$role/pending" ]] || fail 'prior delivery unconfirmed; inspect and use ack only with a pi receipt; do not resend'
     jq -en --arg text "$2" '$text | explode | all(. == 10 or . == 9 or (. >= 32 and (. < 127 or . > 159)))' >/dev/null ||
       fail 'prompt contains terminal control characters'
-    sync_worker
     marker="herdr-tasks delivery: $(uuidgen)"
     # One write: bracketed paste, then Return. Never split submission into two RPCs.
     payload="$(jq -cn --arg block "$block" --arg data $'\e[200~'"$2"$'\n\n'"$marker"$'\e[201~\r' '{block_id:$block,args:{data:$data}}')"
@@ -641,6 +644,11 @@ case "$op" in
       sleep 1
     done
     [[ "$current" == idle || "$current" == done ]] || fail 'pi not at rest; no input sent'
+    if [[ -n "$host" ]]; then
+      sync_worker
+      current="$(status)" || fail 'agent readiness unknown after copy; no input sent'
+      [[ "$current" == idle || "$current" == done ]] || fail 'pi not at rest after copy; no input sent'
+    fi
     printf '%s\n' "$marker" >"$role/pending"
     rex api call -s "$session" com.superlogical.terminal.write "$payload" >/dev/null ||
       fail 'Rex input outcome unknown; do not resend'
@@ -680,6 +688,7 @@ case "$op" in
     lock; require_run; load_block "$1"
     [[ "$block" != "$REX_BLOCK" ]] || fail 'cannot close the calling block'
     close_worker
+    touch "$role/closed"
     ;;
   stop)
     [[ $# == 0 ]] || usage

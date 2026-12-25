@@ -23,6 +23,10 @@ if [[ "$3" == ssh://mac.test ]]; then
   FIXTURE="$FIXTURE/mac"
   SESSION=session:00000000-0000-7000-8000-000000000011
   WORKER=block:00000000-0000-7000-8000-000000000012
+  # A devbox pi executable does not exist on the Mac.
+  if [[ "$4" == new || "$4" == run ]]; then
+    [[ " $* " != *" ${FIXTURE%/*}/bin/pi "* ]] || exit 127
+  fi
   unset REPLACEMENT
   if [[ -e "$FIXTURE/transient" ]]; then rm "$FIXTURE/transient"; exit 4; fi
   if [[ "$4" == new ]]; then
@@ -563,6 +567,12 @@ echo replacement >"$t/notes/workers/work-apple.md"
 reject bash "$backend" prompt "$t" work-apple 'wrong origin'
 [[ $(<"$remote/notes/workers/work-apple.md") == updated ]]
 mv "$m/origin" "$remote/.origin"
+# Never write through a copied file that now points outside the task.
+echo private >"$m/private"
+ln -sf "$m/private" "$remote/TASK.md"
+reject bash "$backend" prompt "$t" work-apple 'unsafe copy'
+[[ $(<"$m/private") == private ]]
+rm "$remote/TASK.md"
 
 # Neither an unreachable server nor a vanished session authorizes a replacement.
 touch "$m/unreachable"
@@ -573,7 +583,10 @@ touch "$m/stopped" "$m/absent"
 reject bash "$backend" relaunch "$t" work-apple
 rm "$m/stopped"
 # A missing block in a surviving session can continue the same conversation.
+# Relaunch refreshes instructions before the worker resumes.
+echo resumed >"$t/notes/workers/work-apple.md"
 bash "$backend" relaunch "$t" work-apple
+[[ $(<"$remote/notes/workers/work-apple.md") == resumed ]]
 [[ $(bash "$backend" wait "$t" work-apple) == idle ]]
 
 # Close only the worker, not a session that acquired another block.
