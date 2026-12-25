@@ -99,7 +99,7 @@ case "$1 $2" in
         exit
       fi
       if [[ "$7" == process ]]; then
-        jq -cn --argjson pid "$pid" --arg cwd "$FIXTURE/recovery" --arg app "${APP:-pi}" '{child:{pid:$pid},foreground:{pid:$pid,cwd:$cwd,argv0:$app},last_exit:null}'
+        jq -cn --argjson pid "$pid" --arg cwd "${ROOT_CWD:-$FIXTURE/recovery}" --arg app "${APP:-pi}" '{child:{pid:$pid},foreground:{pid:$pid,cwd:$cwd,argv0:$app},last_exit:null}'
       elif [[ "$7" == program_resume_records ]]; then
         if [[ -e "$FIXTURE/no-resume" ]]; then echo '{"records":[]}'; exit; fi
         jq -cn --arg dir "${RECEIPTS:-/elsewhere}" '{records:[{program:"pi",owner:{pid:42},command:["pi","--session-dir",$dir,"--session","id"]}]}'
@@ -124,7 +124,7 @@ case "$1 $2" in
         jq -cn --arg cwd "$(<"$FIXTURE/cwd")" --argjson pid "$TEST_PID" '{child:{pid:$pid},foreground:{pid:$pid,cwd:$cwd,argv0:"pi"},last_exit:null}' ;;
       program_status)
         state=idle
-        [[ -e "$FIXTURE/dialog" ]] && state=blocked
+        [[ -e "$FIXTURE/dialog" && -z "${STALE_DIALOG:-}" ]] && state=blocked
         jq -cn --arg state "$state" --argjson pid "$TEST_PID" '{records:[{app:"pi",state:$state,owner:{pid:$pid}}]}' ;;
       *) exit 95 ;;
     esac ;;
@@ -177,6 +177,9 @@ reject bash "$backend" answer "$d/task" work-test 'Auto mode permission ask' 'Ye
 printf '%s\n' '──────' '' ' Auto mode permission ask' ' Rule: Bash(git push:*)' '' ' → Yes' '   No' '' \
   ' ↑↓ navigate  enter select  esc cancel' '' '──────' >"$d/permission"
 cp "$d/permission" "$d/dialog"
+# A stale dialog on screen is not permission to send keys to an idle pi.
+STALE_DIALOG=1 reject bash "$backend" answer "$d/task" work-test 'Auto mode permission ask' 'No'
+[[ "$(grep -c '^' "$d/writes")" == 1 ]]
 REX_BLOCK="$CONSOLE" reject bash "$backend" answer "$d/task" work-test 'Auto mode permission ask' 'No'
 grep -Fq 'recorded root block' "$d/rejected"
 bash "$backend" answer "$d/task" work-test 'Auto mode permission ask' 'No'
@@ -395,6 +398,9 @@ grep -Fq 'cannot verify root pi receipt directory' "$d/rejected"
 rm "$t/.pi/settings.json"
 REX_BLOCK="$CONSOLE" DEST="$ROOT" RECEIPTS="$receipts" \
   bash "$backend" prompt "$t" coord-test 'manual pi receives a message'
+# Even a matching resume record cannot authorize input outside the root directory.
+ROOT_CWD="$t/worktrees/test" REX_BLOCK="$CONSOLE" DEST="$ROOT" RECEIPTS="$receipts" \
+  reject bash "$backend" prompt "$t" coord-test 'wrong root directory'
 # A manually resumed root is starting, not foreign, before its first OSC.
 [[ $(APP=node bash "$backend" state "$t" coord-test) == starting ]]
 [[ $(APP=zsh bash "$backend" state "$t" coord-test) == stopped ]]

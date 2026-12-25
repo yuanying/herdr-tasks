@@ -89,7 +89,7 @@ worker / 補助席の block には手入力・別の agent 起動・他の sessi
 2. root はこの block の前景の agent。シェルなら `state` は `stopped`、pi 以外の agent なら `foreign`。別の agent には運用者が直接伝える。pi への `prompt` は前景 PID の状態と専用 cwd に加え、次のいずれかで受領先を確かめる。
    - `program_resume_records` に前景 PID の pi の報告が 1 件あり、`--session-dir` が役の `sessions/` と一致する。不一致や曖昧な報告なら送らない。
    - 再開記録が空なら、役の起動時と同じ instance で、子 PID と前景 PID がともに起動 PID と一致する場合に限り、起動時に指定した保存先を使う。手動で開いた新しい会話には運用者が最初のメッセージを入力する。
-3. coordinator は会話だけを失った場合も `STATE.md` と `inspect` / `state`、Git・PR を照合する。worker / 補助席の本人確認には、起動時の instance と子 PID、前景 PID を使う。起動直後のラッパーも同じ instance・PID なら pi の状態通知を待つ。旧記録（`launched/pid`）はその役の再起動まで instance 比較を省く。作成応答で block ID を得た後に起動確認が失敗した場合、`prompt` と `relaunch` はできない。`read` で調べ、明示的に片付けるなら root から `close-worker` を使う。未完で `stopped` の役だけを root block から戻す。
+3. coordinator は会話だけを失った場合も `STATE.md` と `inspect` / `state`、Git・PR を照合する。worker / 補助席の本人確認には、起動時の instance と子 PID、前景 PID を使う。起動直後のラッパーも同じ instance・PID なら pi の状態通知を待つ。旧記録（`launched/pid`）はその役の再起動まで instance 比較を省く。作成応答で block ID を得た後に起動確認が失敗した場合、`prompt` と `relaunch` はできない。`read` で調べ、明示的に片付けるなら root から `close-worker` を使う。root の起動確認に失敗した枠では手動で pi を戻しても root の `state` / `prompt` は使えないため、必要なら別の端末から `stop` し、[稼働枠を作り直す場合](#稼働枠を作り直す場合)に従う。未完で `stopped` の役だけを root block から戻す。
 
    ```bash
    "$B" relaunch "$TASK_DIR" "$WORKER_NAME"
